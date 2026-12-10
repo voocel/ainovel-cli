@@ -276,7 +276,12 @@ func (m model) decisionCard(width int) []string {
 	d := m.bench.decision
 	bar := benchTheme.Warning.Render("▎ ")
 	title := "◇ 等你决定"
+	reason := oneLine(d.reason)
 	summary, actions := "", "回车继续"
+	if cause, next, ok := strings.Cut(d.reason, "\n"); ok && !d.hasProposal && d.held == "" {
+		reason, summary = cause, oneLine(next)
+		actions = "Esc 返回首页 · 回车继续"
+	}
 	if d.held != "" {
 		summary = m.heldSummary()
 		actions = "y 接受现状 · 回车阅读这一章 · 或跟主编说怎么改"
@@ -292,7 +297,7 @@ func (m model) decisionCard(width int) []string {
 	}
 	return []string{
 		sectionTitle(benchTheme.Warning.Bold(true).Render(title), width),
-		bar + fitLine(oneLine(d.reason), width-2),
+		bar + fitLine(reason, width-2),
 		bar + fitLine(summary, width-2),
 		bar + benchTheme.Muted.Render(fitLine(actions, width-2)),
 	}

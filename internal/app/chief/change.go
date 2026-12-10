@@ -151,7 +151,7 @@ func (s *Session) submit(ctx context.Context, proposal model.Proposal) (string, 
 	submitted, err := s.service.decisions.Submit(ctx, proposal)
 	if code := model.FailureCodeFor(err); code.ModelService() {
 		// 判断影响的模型出了错，与修改本身无关：照实说，免得主编把它读成修改哪里不对去改。
-		return "", fmt.Errorf("修改没有提交：判断它的影响时%s，与修改本身无关", code.Explain(err.Error()))
+		return "", fmt.Errorf("修改没有提交。模型评估影响时出了问题，与修改本身无关。\n%s", code.Explain(err.Error()))
 	}
 	if err != nil {
 		// 校验报错用内部编号指认文档（如对不上的大纲，D87）：换成故事里的叫法，主编才照得着改。

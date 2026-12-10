@@ -46,6 +46,14 @@ func withCandidate(m model, stale bool) model {
 
 func frame(m model) string { return ansi.Strip(m.screen()) }
 
+func TestDecisionCardShowsChatToolFixAtMinimumWidth(t *testing.T) {
+	m := studioModel(t, minWidth, minHeight)
+	run := domainmodel.CreationRun{State: domainmodel.RunWaitingUser, StateReason: "故事蓝图这次没能完成：openai: invalid_request_error: Function tools with reasoning_effort are not supported for gpt-6.1-terra in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'. (HTTP 400)，已自动重试 3 次仍未成功。续跑会带着已有草稿再试一次"}
+	m.bench.decision = &decisionState{reason: run.DisplayReason()}
+	card := strings.Join(m.decisionCard(m.benchLayout().inner), "\n")
+	requireContains(t, card, "gpt-6.1-terra", "Chat", "思考强度", "工具调用", "首页「模型设置」", "Responses", "保存后回原书继续", "回车继续")
+}
+
 // requireContains 按屏幕上看到的文字比对：样式的转义序列会把相邻两段不同样式的字隔开。
 func requireContains(t *testing.T, view string, wants ...string) {
 	t.Helper()

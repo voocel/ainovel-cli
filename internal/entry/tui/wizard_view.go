@@ -429,7 +429,7 @@ func (m model) formHelp() string {
 	case rowKey:
 		return "密钥只保存在本机的配置文件里"
 	case rowEndpoint:
-		return "不确定就用 Chat Completions；Responses 是 OpenAI 的新接口"
+		return "按模型支持的工具调用接口选择。部分模型需要 Responses 才能调用创作工具"
 	case rowName:
 		return "用来在多个连接之间区分它"
 	}

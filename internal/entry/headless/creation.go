@@ -55,6 +55,7 @@ func runCreation(ctx context.Context, api *bootstrap.App, args []string, stdout,
 			return fmt.Errorf("creation show 需要 --id")
 		}
 		run, err := api.Runs.CreationRun(ctx, *runID)
+		run.StateReason = run.DisplayReason()
 		return writeResult(stdout, run, err)
 	case "strategy":
 		flags := newFlags("creation strategy", stderr)

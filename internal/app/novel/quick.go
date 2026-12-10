@@ -132,7 +132,7 @@ func (s *Application) currentChapters(ctx context.Context, projectID string) (in
 }
 
 func attachRun(run model.CreationRun, result QuickWriteResult) QuickWriteResult {
-	result.RunID, result.RunState, result.RunReason = run.ID, run.State, run.StateReason
+	result.RunID, result.RunState, result.RunReason = run.ID, run.State, run.DisplayReason()
 	return result
 }
 

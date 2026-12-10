@@ -176,6 +176,7 @@ func (s *Query) snapshotFromProject(ctx context.Context, project projectdoc.Snap
 	}
 	writingPlanID := ""
 	if hasRun {
+		run.StateReason = run.DisplayReason()
 		snapshot.Run = &run
 		if snapshot.Candidates, snapshot.Decision, err = s.workbenchDecision(ctx, run, project); err != nil {
 			return WorkbenchSnapshot{}, err

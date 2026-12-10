@@ -143,6 +143,16 @@ type CreationRun struct {
 	UpdatedAt          time.Time `json:"updated_at"`
 }
 
+// DisplayReason 让旧版本因接口不兼容停下的书也能展示修复步骤，保留原始运行记录。
+func (r CreationRun) DisplayReason() string {
+	if r.State == RunWaitingUser && r.WaitingOperationID == "" {
+		if hint := ChatToolGuidance(r.StateReason); hint != "" {
+			return hint
+		}
+	}
+	return r.StateReason
+}
+
 func (r CreationRun) Validate() error {
 	if strings.TrimSpace(r.ID) == "" || strings.TrimSpace(r.ProjectID) == "" {
 		return fmt.Errorf("creation run id and project are required: %w", ErrInvalid)

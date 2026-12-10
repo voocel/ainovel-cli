@@ -332,7 +332,10 @@ func (s *Coordinator) reopenOrWait(
 	cause := operation.FailureCode.Explain(operation.Error)
 	switch operation.FailureCode {
 	case model.FailureSubmissionBlocked, model.FailureResultUnknown, model.FailureModelRefused:
-		reason := fmt.Sprintf("%s：%s。已停止自动重试并保留工作区，请处理原因后显式续跑", work.Reasons.Failure, cause)
+		reason := cause
+		if operation.FailureCode != model.FailureModelRefused {
+			reason = fmt.Sprintf("%s：%s。已停止自动重试并保留工作区，请处理原因后显式续跑", work.Reasons.Failure, cause)
+		}
 		settled, err := s.settleRun(ctx, run, model.RunTransition{To: model.RunWaitingUser, Reason: reason}, at)
 		return Outcome{Run: settled, Revision: revision}, false, err
 	}

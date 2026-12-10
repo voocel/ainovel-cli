@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -69,6 +70,19 @@ func (c FailureCode) ModelService() bool {
 	return c == FailureModelUnreachable || c == FailureModelBusy || c == FailureModelRefused || c == FailureModelMalformed
 }
 
+// 只在服务端明确指出这一组合不兼容并推荐 Responses 时给出改接口的建议。
+// 同一条原文也可能带着 SDK 的错误前缀或保存在旧版本的等待原因里。
+var chatToolConflict = regexp.MustCompile(`Function tools with reasoning_effort are not supported for ([a-zA-Z0-9._:/-]+) in /v1/chat/completions\. To use function tools, use /v1/responses\b`)
+
+func ChatToolGuidance(raw string) string {
+	match := chatToolConflict.FindStringSubmatch(raw)
+	if match == nil {
+		return ""
+	}
+	return match[1] + " 的 Chat 接口拒绝了当前思考强度下的工具调用。\n" +
+		"在首页「模型设置」编辑该模型的连接，将接口改为 Responses。保存后回原书继续。"
+}
+
 // Explain 是失败给用户看的原因：模型服务的失败按类别说清楚，其余就是原始错误（多是本
 // 程序自己写的说明）。
 func (c FailureCode) Explain(raw string) string {
@@ -78,7 +92,10 @@ func (c FailureCode) Explain(raw string) string {
 	case FailureModelBusy:
 		return "模型服务繁忙或临时故障"
 	case FailureModelRefused:
-		return "模型服务拒绝了请求（密钥、额度或模型名有问题）"
+		if hint := ChatToolGuidance(raw); hint != "" {
+			return hint
+		}
+		return "模型服务拒绝了请求。\n请核对该连接的 API Key、可用额度和模型名，处理后回原书继续。"
 	case FailureModelMalformed:
 		return "模型给出的结果不合要求，重给一次仍不合"
 	}

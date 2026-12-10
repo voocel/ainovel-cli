@@ -117,6 +117,7 @@ func TestClassifyTagsModelServiceFailuresWithoutRewording(t *testing.T) {
 		{&litellm.Error{Type: litellm.ErrorTypeRateLimit, Message: "slow down", StatusCode: 429, Temporary: true}, model.FailureModelBusy},
 		{&litellm.Error{Type: litellm.ErrorTypeProvider, Message: "bad gateway", StatusCode: 502, Temporary: true}, model.FailureModelBusy},
 		{&litellm.Error{Type: litellm.ErrorTypeContextOverflow, Message: "prompt is too long", StatusCode: 400}, ""},
+		{&litellm.Error{Type: litellm.ErrorTypeValidation, Message: "Invalid schema for function tools in /v1/chat/completions", StatusCode: 400}, ""},
 		{errors.New("store is closed"), ""},
 	} {
 		got := Classify(c.err)

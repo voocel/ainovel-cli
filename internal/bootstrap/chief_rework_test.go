@@ -163,7 +163,7 @@ func TestChangeContradictingTheOutlineIsSentBack(t *testing.T) {
 		}, nil
 	})
 	thread := talk(t, session, "邮差其实记得一切")
-	if failed := thread.Entries[1]; !failed.Failed || !strings.Contains(failed.Text, "模型给出的结果不合要求，重给一次仍不合，与修改本身无关") {
+	if failed := thread.Entries[1]; !failed.Failed || !strings.Contains(failed.Text, "模型评估影响时出了问题，与修改本身无关。\n模型给出的结果不合要求，重给一次仍不合") {
 		t.Fatalf("analyzer failure = %+v", failed)
 	}
 	if sent := thread.Entries[2]; !sent.Failed || !strings.Contains(sent.Text, "第 1 个故事弧《启程》: 梗概还写着邮差追索身份") {

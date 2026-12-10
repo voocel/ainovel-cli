@@ -27,7 +27,7 @@ func Retry() retry.Policy {
 }
 
 // Classify 给模型调用的失败标上类别（D76），文字不变：连不上、繁忙（重试已用尽）、拒绝
-// （密钥、额度、模型名，重试无用）。其余失败原样返回。
+// （密钥、额度、模型名或接口不兼容，重试无用）。其余失败原样返回。
 func Classify(err error) error {
 	e, ok := errors.AsType[*litellm.Error](err)
 	if !ok {
@@ -38,6 +38,8 @@ func Classify(err error) error {
 	case e.Type == litellm.ErrorTypeNetwork || e.Type == litellm.ErrorTypeTimeout:
 		code = model.FailureModelUnreachable
 	case e.Type == litellm.ErrorTypeAuth || e.Type == litellm.ErrorTypeQuota || e.Type == litellm.ErrorTypeModel:
+		code = model.FailureModelRefused
+	case e.StatusCode == 400 && e.Type == litellm.ErrorTypeValidation && model.ChatToolGuidance(e.Message) != "":
 		code = model.FailureModelRefused
 	case e.Temporary:
 		code = model.FailureModelBusy
