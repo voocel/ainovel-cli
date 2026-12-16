@@ -812,14 +812,19 @@ func (h *Host) Continue(text string) error {
 func (h *Host) SetAdvanceMode(mode domain.ChapterAdvanceMode) error {
 	h.interMu.Lock()
 	defer h.interMu.Unlock()
+	if mode.IsBoundaryReview() {
+		progress, err := h.store.Progress.Load()
+		if err != nil {
+			return err
+		}
+		if err := validateReviewOutline(mode, progress); err != nil {
+			return err
+		}
+	}
 	if err := h.store.RunMeta.SetAdvanceMode(mode); err != nil {
 		return err
 	}
-	label := "自动推进"
-	if mode == domain.ChapterAdvanceReview {
-		label = "逐章验收"
-	}
-	summary := "章节推进模式已切换为" + label
+	summary := "章节推进模式已切换为" + mode.Label()
 	h.mu.Lock()
 	state := h.lifecycle
 	h.mu.Unlock()
@@ -830,7 +835,7 @@ func (h *Host) SetAdvanceMode(mode domain.ChapterAdvanceMode) error {
 	return nil
 }
 
-// AdvanceOneChapter 在逐章验收模式下授权一个精确章节并启动 Engine。
+// AdvanceOneChapter 在验收模式下授权一个精确章节并启动 Engine。
 func (h *Host) AdvanceOneChapter() error {
 	h.interMu.Lock()
 	defer h.interMu.Unlock()
@@ -857,8 +862,8 @@ func (h *Host) AdvanceOneChapter() error {
 	if meta == nil {
 		return fmt.Errorf("RunMeta 未初始化")
 	}
-	if meta.AdvanceMode != domain.ChapterAdvanceReview {
-		return fmt.Errorf("/next 仅用于逐章验收模式，请先执行 /review on")
+	if !meta.AdvanceMode.IsReview() {
+		return fmt.Errorf("/next 仅用于验收模式，请先执行 /review on|arc|volume")
 	}
 	if meta.AdvanceHold != nil {
 		return fmt.Errorf("仍有一次性暂停意图待处理（%s），请先恢复或完成当前干预", meta.AdvanceHold.Reason)
@@ -877,6 +882,9 @@ func (h *Host) AdvanceOneChapter() error {
 		}
 		return fmt.Errorf("当前阶段不能授权新章（phase=%s）", phase)
 	}
+	if err := validateReviewOutline(meta.AdvanceMode, progress); err != nil {
+		return err
+	}
 	target := progress.NextChapter()
 	if target <= 0 {
 		return fmt.Errorf("无法从当前进度推导下一章")
@@ -885,7 +893,7 @@ func (h *Host) AdvanceOneChapter() error {
 		return err
 	}
 	h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM",
-		Summary: fmt.Sprintf("已放行第 %d 章；该章提交后会先完成必要的评审与弧/卷结构维护，再次等待放行", target), Level: "info"})
+		Summary: fmt.Sprintf("已放行第 %d 章；后续按%s模式推进", target, meta.AdvanceMode.Label()), Level: "info"})
 	h.refreshWriterRestore()
 	if !h.startEngine(nil) {
 		// 许可按章节号持久化且同目标幂等，调用方稍后重试不会重复授权。
@@ -1981,7 +1989,7 @@ func (h *Host) continueAfterImport(opts imp.Options) bool {
 	}
 	if meta.AdvanceMode != domain.ChapterAdvanceAuto {
 		h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Level: "info",
-			Summary: "导入完成；当前为逐章验收模式，输入继续或 /next 接力续写"})
+			Summary: "导入完成；当前为" + meta.AdvanceMode.Label() + "模式，输入继续或 /next 接力续写"})
 		return false
 	}
 	h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Level: "info", Summary: "导入完成，自动接力续写"})

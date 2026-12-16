@@ -158,6 +158,17 @@ func (g *ChapterAdvanceGate) reconcilePermit(permit int) bool {
 	return false
 }
 
+// 规划完成前尚不能根据 Layered 的零值判断大纲类型。
+func validateReviewOutline(mode domain.ChapterAdvanceMode, progress *domain.Progress) error {
+	if !mode.IsBoundaryReview() || progress == nil || progress.Layered {
+		return nil
+	}
+	if progress.Phase == domain.PhaseWriting || progress.Phase == domain.PhaseComplete {
+		return fmt.Errorf("%s需要分层大纲，请使用 /review on 或 /review off", mode.Label())
+	}
+	return nil
+}
+
 // Allow 在 Worker 派发前执行最终许可检查。
 func (g *ChapterAdvanceGate) Allow(inst *flow.Instruction) (bool, error) {
 	if g == nil || g.store == nil {
@@ -204,6 +215,32 @@ func (g *ChapterAdvanceGate) Allow(inst *flow.Instruction) (bool, error) {
 		return true, nil
 	}
 	latest := progress.LatestCompleted()
+	if meta.AdvanceMode.IsBoundaryReview() {
+		if err := validateReviewOutline(meta.AdvanceMode, progress); err != nil {
+			return false, err
+		}
+		if latest == 0 {
+			return true, nil
+		}
+		boundary, err := g.store.Outline.CheckArcBoundary(latest)
+		if err != nil {
+			return false, fmt.Errorf("检查第 %d 章的弧卷边界: %w", latest, err)
+		}
+		if boundary == nil {
+			return false, fmt.Errorf("分层大纲中找不到已完成的第 %d 章", latest)
+		}
+		section := fmt.Sprintf("第 %d 卷", boundary.Volume)
+		if meta.AdvanceMode == domain.ChapterAdvanceArc {
+			if !boundary.IsArcEnd {
+				return true, nil
+			}
+			section += fmt.Sprintf("第 %d 弧", boundary.Arc)
+		} else if !boundary.IsVolumeEnd {
+			return true, nil
+		}
+		g.pauseNow(fmt.Sprintf("%s已完成，输入修改意见，或使用 /next 放行第 %d 章", section, target))
+		return false, nil
+	}
 	message := fmt.Sprintf("已完成至第 %d 章，逐章验收等待放行第 %d 章；使用 /next 生成，或输入修改意见", latest, target)
 	if latest == 0 {
 		message = fmt.Sprintf("规划已就绪，逐章验收等待放行第 %d 章；使用 /next 生成，或输入修改意见", target)
