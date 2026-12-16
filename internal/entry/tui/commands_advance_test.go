@@ -24,16 +24,31 @@ func TestAdvanceCommandsAreRegistered(t *testing.T) {
 }
 
 func TestReviewWaitingPlaceholder(t *testing.T) {
-	m := Model{
-		mode: modeRunning,
-		snapshot: host.UISnapshot{
-			RuntimeState: "paused",
-			Phase:        "writing",
-			AdvanceMode:  "review",
-		},
+	for _, mode := range []string{"review", "arc", "volume"} {
+		m := Model{
+			mode: modeRunning,
+			snapshot: host.UISnapshot{
+				RuntimeState: "paused",
+				Phase:        "writing",
+				AdvanceMode:  mode,
+			},
+		}
+		m.syncRuntimePlaceholder()
+		if got := m.textarea.Placeholder; !strings.Contains(got, "/next") || !strings.Contains(got, "修改意见") {
+			t.Fatalf("review placeholder should expose both choices, got %q", got)
+		}
 	}
-	m.syncRuntimePlaceholder()
-	if got := m.textarea.Placeholder; !strings.Contains(got, "/next") || !strings.Contains(got, "修改意见") {
-		t.Fatalf("review placeholder should expose both choices, got %q", got)
+}
+
+func TestParseReviewMode(t *testing.T) {
+	for arg, want := range map[string]string{"on": "review", "off": "auto", "arc": "arc", "volume": "volume"} {
+		if got, ok := parseReviewMode([]string{arg}); !ok || string(got) != want {
+			t.Errorf("/review %s: got %q, ok=%v", arg, got, ok)
+		}
+	}
+	for _, args := range [][]string{nil, {"arc", "volume"}, {"review"}, {"auto"}, {"unknown"}} {
+		if _, ok := parseReviewMode(args); ok {
+			t.Errorf("accepted invalid /review arguments %v", args)
+		}
 	}
 }

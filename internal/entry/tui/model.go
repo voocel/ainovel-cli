@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/voocel/ainovel-cli/internal/domain"
 	"github.com/voocel/ainovel-cli/internal/host"
 	"github.com/voocel/ainovel-cli/internal/utils"
 )
@@ -569,15 +570,15 @@ func (m *Model) syncRuntimePlaceholder() {
 	case "pausing":
 		m.textarea.Placeholder = "正在暂停创作..."
 	case "paused":
-		if m.snapshot.AdvanceMode == "review" && m.snapshot.Phase == "writing" {
-			m.textarea.Placeholder = "逐章验收等待中：输入修改意见，或 /next 放行下一章"
+		if mode := domain.ChapterAdvanceMode(m.snapshot.AdvanceMode); mode.IsReview() && m.snapshot.Phase == "writing" {
+			m.textarea.Placeholder = mode.Label() + "等待中：输入修改意见，或 /next 放行下一章"
 		} else {
 			m.textarea.Placeholder = "创作已暂停，输入任意内容继续创作"
 		}
 	default:
 		if !m.snapshot.IsRunning {
-			if m.snapshot.AdvanceMode == "review" && m.snapshot.Phase == "writing" {
-				m.textarea.Placeholder = "逐章验收等待中：输入修改意见，或 /next 放行下一章"
+			if mode := domain.ChapterAdvanceMode(m.snapshot.AdvanceMode); mode.IsReview() && m.snapshot.Phase == "writing" {
+				m.textarea.Placeholder = mode.Label() + "等待中：输入修改意见，或 /next 放行下一章"
 			} else {
 				m.textarea.Placeholder = "运行中断，输入任意内容恢复创作"
 			}

@@ -2,16 +2,17 @@
 
 > 状态：已实现  
 > 日期：2026-07-14  
-> 解决：逐章验收、干预后安全暂停、崩溃恢复下的精确章节许可
+> 解决：逐章、逐弧或逐卷验收、干预后安全暂停、崩溃恢复下的精确章节许可
 
 ## 1. 为什么需要它
 
 长篇自动创作的核心风险不是多消耗一次调用，而是用户审读期间系统继续写入新章，并把建立在旧剧情上的摘要、角色状态和大纲反馈折入后续事实源。删除多写的一章并不能自动撤销这些派生状态，用户会因此失去对创作过程的信任。
 
-项目仍以“给出目标后持续自主完成”为默认定位，所以不把每章确认变成全局默认。系统提供两种明确政策：
+项目仍以“给出目标后持续自主完成”为默认定位，所以不把每章确认变成全局默认。系统提供四种推进模式：
 
 - `auto`：默认模式，持续自主推进；
 - `review`：用户主动选择的逐章验收模式，每个正向新章都需要一次精确许可。
+- `arc` 和 `volume`：分层大纲按弧或卷验收，首章自动开始。
 
 这不是把工作流交还给 Coordinator LLM。何时需要用户确认是用户政策；下一步确定性流程仍由 Route 推导；是否需要一次性停下来验收某次干预结果，才由 Arbiter 做语义判断。
 
@@ -19,7 +20,7 @@
 
 | 问题 | 归属 | 原因 |
 |---|---|---|
-| 当前是否为逐章验收模式 | RunMeta / Host | 用户持久运行意图 |
+| 当前使用哪种推进模式 | RunMeta / Host | 用户持久运行意图 |
 | 哪一章已获许可 | RunMeta / Gate | 可验证、可恢复的机械事实 |
 | 下一步运行哪个 Worker | `flow.Route` | 从创作事实纯函数推导 |
 | 指令是否开始一个正向新章 | `flow.StartsForwardChapter` | 类型化机械判断 |
@@ -27,7 +28,7 @@
 | 暂停何时触发 | `ChapterAdvanceGate` | 对一次性意图做确定性执行 |
 | 预算是否允许继续 | `BudgetSentinel` | 独立 Host 政策 |
 
-`AdvanceMode`、章节许可和一次性 hold 不进入 Route 决策表，也不允许模型修改。Route 的创作状态机与逐章验收政策保持正交。
+`AdvanceMode`、章节许可和一次性 hold 不进入 Route 决策表，也不允许模型修改。Route 的创作状态机与验收政策保持正交。
 
 ## 3. 最小状态模型
 
@@ -43,6 +44,8 @@ type RunMeta struct {
 const (
 	ChapterAdvanceAuto   ChapterAdvanceMode = "auto"
 	ChapterAdvanceReview ChapterAdvanceMode = "review"
+	ChapterAdvanceArc    ChapterAdvanceMode = "arc"
+	ChapterAdvanceVolume ChapterAdvanceMode = "volume"
 )
 
 const (
@@ -62,10 +65,10 @@ type AdvanceHold struct {
 
 ### 3.1 不变量
 
-1. `AdvanceMode` 只能为 `auto` 或 `review`；未知值返回 `UnsupportedAdvanceModeError`。
+1. `AdvanceMode` 只能为 `auto`、`review`、`arc` 或 `volume`；未知值返回 `UnsupportedAdvanceModeError`。
 2. 未知模式不得启动 Host，也不得改写 RunMeta。
 3. `auto` 下许可必须为 `0`。
-4. `review` 下许可只能为 `0` 或一个正整数章节号。
+4. 三种验收模式下许可只能为 `0` 或一个正整数章节号。
 5. 同目标重复授权幂等，不同目标不得覆盖在途许可。
 6. 许可仅约束“开始尚未完成的正向新章”；规划、评审、返工、打磨和提交恢复不受阻断。
 7. 许可与章节号绑定，不与某次进程运行或某次 Worker 调用绑定。
@@ -74,7 +77,7 @@ type AdvanceHold struct {
 10. 未完成许可必须等于 `Progress.NextChapter()`。`PendingRewrites` 不改变 `NextChapter()`，所以返工与在途正向许可可以机械共存。
 11. `AdvanceHold` 只能使用 `boundary`、`rewrites_drained` 或 `chapter`，且必须携带非空原因；`chapter` 必须携带正数目标章节，其他条件禁止携带。
 12. hold 与许可使用 compare-and-clear；状态被新动作替换时不得误清。
-13. 目标章节 hold 在 `review` 模式下构成一次性区间授权；暂停后原有逐章验收政策保持不变。
+13. 目标章节 hold 在三种验收模式下构成一次性区间授权；暂停后原有验收政策保持不变。
 
 ## 4. Store API
 
@@ -89,7 +92,7 @@ ClearAdvanceHold(expected domain.AdvanceHold) error
 ```
 
 - 切回 `auto` 时在同一写锁内清除章节许可，但不清除另一条用户干预产生的 hold；
-- 授权只在 `review` 下合法；
+- 授权只在三种验收模式下合法；
 - 清除操作只消费调用方刚读取的同一目标；
 - RunMeta 初始化时缺省模式为 `auto`，并保留已落盘的模式、许可和 hold。
 
@@ -133,7 +136,9 @@ func StartsForwardChapter(
 Gate 是除预算外唯一的创作前进政策组件，职责只有两项：
 
 1. 在循环边界解析和消费一次性 hold；
-2. 在 writer 派发前检查逐章许可，并在边界对账许可是否稳定消费。
+2. 在 writer 派发前检查验收政策与许可，并在边界对账许可是否稳定消费。
+
+正向新章先检查精确许可和目标章节 hold。没有授权时，`arc` 和 `volume` 要求分层大纲。首章直接通过，此后用 `Outline.CheckArcBoundary(progress.LatestCompleted())` 查询已完成章。查询失败或找不到该章时返回错误。逐弧只看 `IsArcEnd`，逐卷只看 `IsVolumeEnd`，两者重合也只暂停一次。下一弧尚未展开不影响判断。评审、摘要、扩纲、返工和恢复照常执行。完结后没有新章派发，也就无需额外验收。
 
 Engine 顺序为：
 
@@ -204,20 +209,21 @@ type AdvanceHoldOp struct {
 规则：
 
 - 显式“先停一下”使用 `boundary`；
-- `auto` 下“修改已写章节，改完让我验收”使用 `rewrites_drained`；
+- `auto`、`arc`、`volume` 下“修改已写章节，改完让我验收”使用 `rewrites_drained`；
 - “写到第 N 章”使用 `chapter`，与“全书共 N 章”的篇幅调整严格区分；
 - `review` 已经逐章停，不重复制造同义 hold；
-- `review` 下的目标章节 hold 是用户显式签署的一次性批量授权；
+- 验收模式下的目标章节 hold 是用户显式签署的一次性批量授权；
 - “继续”可以取消现有 hold，但不能签发章节许可；
-- 切模式只能使用 `/review on|off`，放行只能使用 `/next`。
+- 切模式只能使用 `/review on|arc|volume|off`，放行只能使用 `/next`。
 
 Engine 直接调用 RunMetaStore 应用结构化动作，不把它伪装成 LLM Tool。
 
 ## 9. 用户接口
 
-### 9.1 `/review on|off`
+### 9.1 `/review on|arc|volume|off`
 
 - `/review on`：立即持久化逐章验收政策；若 Worker 正在运行，当前工作完成后在下一次正向新章前停下；
+- `/review arc` 或 `/review volume`：完成一弧或一卷后，写下一章前暂停。可输入修改意见，或用 `/next` 放行下一章，之后在弧内或卷内自动推进。扁平大纲不支持这两种模式。
 - `/review off`：切回自动推进并原子清除许可；不会隐式启动已经暂停的 Engine，事件会明确提示用户输入继续指令。
 
 ### 9.2 `/next`
@@ -226,7 +232,7 @@ Engine 直接调用 RunMetaStore 应用结构化动作，不把它伪装成 LLM 
 
 - Engine 未运行；
 - 非阶段共创；
-- 模式为 `review`；
+- 模式为 `review`、`arc` 或 `volume`；
 - 没有待处理 hold；
 - 预算允许；
 - phase 为 `writing`。
@@ -242,7 +248,7 @@ Engine 直接调用 RunMetaStore 应用结构化动作，不把它伪装成 LLM 
 - `HasAdvanceHold`；
 - `AdvanceHoldReason`。
 
-侧栏展示自动/逐章验收状态和已放行章节；等待时输入框提示“输入修改意见，或 `/next` 放行下一章”。通知 kind 为 `advance_gate`。
+侧栏展示自动推进或逐章、逐弧、逐卷验收状态和已放行章节；等待时输入框提示“输入修改意见，或 `/next` 放行下一章”。通知 kind 为 `advance_gate`。
 
 ## 10. 验证
 
