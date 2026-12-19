@@ -193,6 +193,8 @@ ToolResultMicrocompact → LightTrim → StoreSummaryCompact → FullSummary
 
 ## 快速开始
 
+想先看「一句话到成书」的规划、写作和评审效果再决定是否本地安装，可以先[在浏览器里直接试跑 ainovel-cli](https://socialistic.ai/zh/skill/ainovel-cli-81d8a5?utm_source=github&utm_medium=readme&utm_campaign=20261213-chinese-novel-gen-skill-authors&utm_content=hyperlink)（免安装命令行，也不用先配本地模型 Key）。
+
 ```bash
 # 一键安装（macOS / Linux，无需 Go）
 curl -fsSL https://raw.githubusercontent.com/voocel/ainovel-cli/main/scripts/install.sh | sh
