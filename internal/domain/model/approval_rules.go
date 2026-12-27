@@ -11,40 +11,17 @@ import (
 
 // RequiresUser 返回 AI 变更即使在 auto 档下也必须由用户裁决的原因，空串表示无需：
 //   - Intent 只装用户的原话（D25/D70）：AI 的任何改动都等用户裁决；
-//   - 故事罗盘的篇幅护栏（D63/D96）：删除罗盘、篇幅上限超出 AI 可自行决定的范围。
-func RequiresUser(proposal Proposal, base DocumentSet) (string, error) {
+//   - 删除故事罗盘：方向没了，后面的规划无从谈起。
+func RequiresUser(proposal Proposal) string {
 	for _, patch := range proposal.Patches {
-		switch patch.Document.Kind {
-		case DocumentIntent:
-			return "intent changes require user approval", nil
-		case DocumentCompass:
-			if reason, err := compassBeyondAutonomy(base, patch); reason != "" || err != nil {
-				return reason, err
-			}
+		switch {
+		case patch.Document.Kind == DocumentIntent:
+			return "intent changes require user approval"
+		case patch.Document.Kind == DocumentCompass && patch.Operation != PatchPut:
+			return "removing the compass requires user approval"
 		}
 	}
-	return "", nil
-}
-
-func compassBeyondAutonomy(base DocumentSet, patch Patch) (string, error) {
-	if patch.Operation != PatchPut {
-		return "removing the compass requires user approval", nil
-	}
-	var next Compass
-	if err := json.Unmarshal(patch.Content, &next); err != nil {
-		return "", fmt.Errorf("decode proposed compass: %w", err)
-	}
-	// 基线没有罗盘时按空罗盘判：只有护栏。
-	var current Compass
-	if document, ok := base[patch.Document.Key()]; ok {
-		if err := json.Unmarshal(document.Content, &current); err != nil {
-			return "", fmt.Errorf("decode base compass: %w", err)
-		}
-	}
-	if limit := current.Limit(); next.ScaleMax > limit {
-		return fmt.Sprintf("a compass scale_max of %d (above %d) requires user approval", next.ScaleMax, limit), nil
-	}
-	return "", nil
+	return ""
 }
 
 // ComplianceApplies 报告提案是否受在途 locked/guided 约束的独立语义合规检查：约束作用于

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"time"
 
@@ -60,6 +59,9 @@ func runProjectCreate(ctx context.Context, api *bootstrap.App, args []string, st
 	userID := flags.String("user", "", "User ID")
 	reason := flags.String("reason", "", "创建原因")
 	draftPath := flags.String("draft", "", "详细大纲 JSON 文件")
+	preset := flags.String("preset", "", presetHelp)
+	var packIDs stringValues
+	flags.Var(&packIDs, "pack", "按序绑定 id 或 id@revision，可重复")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -69,6 +71,16 @@ func runProjectCreate(ctx context.Context, api *bootstrap.App, args []string, st
 	var draft projectdoc.ProjectDraft
 	if err := jsonc.DecodeFile(*draftPath, &draft); err != nil {
 		return err
+	}
+	if *preset != "" || len(packIDs) > 0 {
+		if draft.Packs != nil {
+			return fmt.Errorf("请在草稿 packs 或命令行中选择一处指定创作包")
+		}
+		refs, err := resource.SelectPacks(*preset, packIDs)
+		if err != nil {
+			return err
+		}
+		draft.Packs = refs
 	}
 	project, err := api.Projects.CreateProject(ctx, projectdoc.CreateProjectCommand{
 		ProjectID: *projectID, ChangeID: *changeID, UserID: *userID,
@@ -267,6 +279,7 @@ func runProjectOverlay(ctx context.Context, api *bootstrap.App, args []string, s
 
 func runProjectAssets(ctx context.Context, api *bootstrap.App, args []string, stdout, stderr io.Writer) error {
 	flags := newFlags("project assets", stderr)
+	preset := flags.String("preset", "", presetHelp)
 	projectID := flags.String("project", "", "Project ID")
 	changeID := flags.String("change", "", "Change ID；留空自动生成")
 	userID := flags.String("user", "", "User ID")
@@ -280,17 +293,13 @@ func runProjectAssets(ctx context.Context, api *bootstrap.App, args []string, st
 	if flags.NArg() != 0 || *projectID == "" || *userID == "" || *reason == "" {
 		return fmt.Errorf("project assets 需要 --project --user --reason；--pack/--profile 全不传即移除固定引用")
 	}
-	packs := make([]resource.PackRef, 0, len(packRefs))
-	for _, ref := range packRefs {
-		id, revision, err := splitAssetRef(ref)
-		if err != nil {
-			return fmt.Errorf("--pack %q: %w", ref, err)
-		}
-		packs = append(packs, resource.PackRef{ID: id, Revision: revision})
+	packs, err := resource.SelectPacks(*preset, packRefs)
+	if err != nil {
+		return err
 	}
 	profiles := make([]resource.CreatorProfileRef, 0, len(profileRefs))
 	for _, ref := range profileRefs {
-		key, revision, err := splitAssetRef(ref)
+		key, revision, err := resource.SplitAssetRef(ref)
 		if err != nil {
 			return fmt.Errorf("--profile %q: %w", ref, err)
 		}
@@ -475,20 +484,4 @@ func runProjectAdjudication(ctx context.Context, api *bootstrap.App, args []stri
 		return writeResult(stdout, append([]model.Adjudication{}, project.Adjudications...), nil)
 	}
 	return fmt.Errorf("未知的 project adjudication 子命令 %q", args[0])
-}
-
-// splitAssetRef 解析 name 或 name@revision 形式的资产引用；不带版本表示固定为当前版本。
-func splitAssetRef(ref string) (string, model.Revision, error) {
-	name, version, ok := strings.Cut(ref, "@")
-	if strings.TrimSpace(name) == "" {
-		return "", 0, fmt.Errorf("引用不能为空")
-	}
-	if !ok {
-		return name, 0, nil
-	}
-	value, err := strconv.ParseInt(version, 10, 64)
-	if err != nil || value <= 0 {
-		return "", 0, fmt.Errorf("版本必须是正整数")
-	}
-	return name, model.Revision(value), nil
 }

@@ -147,7 +147,7 @@ func TestChangeContradictingTheOutlineIsSentBack(t *testing.T) {
 	api, session := finishedBook(t, litellmtest.New(
 		chiefCall("malformed", "propose_change", `{"reason":"邮差其实记得一切","facts":[{"subject":"邮差","predicate":"state.memory","value":"记得一切"}]}`),
 		chiefCall("fact", "propose_change", `{"reason":"邮差其实记得一切","facts":[{"subject":"邮差","predicate":"state.memory","value":"记得一切"}]}`),
-		chiefCall("with-arc", "propose_change", `{"reason":"邮差其实记得一切","facts":[{"subject":"邮差","predicate":"state.memory","value":"记得一切"}],"arcs":[{"arc":1,"summary":"邮差带着全部记忆寻找收信人"}]}`),
+		chiefCall("with-arc", "propose_change", `{"reason":"邮差其实记得一切","facts":[{"subject":"邮差","predicate":"state.memory","value":"记得一切"}],"edit_arcs":[{"arc":1,"summary":"邮差带着全部记忆寻找收信人"}]}`),
 		litellmtest.Text("改好了，故事弧梗概一起改了。"),
 	), func(proposal model.Proposal) (model.SemanticImpactReport, error) {
 		if analyzed++; analyzed == 1 {

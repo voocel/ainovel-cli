@@ -146,10 +146,25 @@ func TestArtifactGarbageCollectionSparesReferencedStagingAndYoungObjects(t *test
 		t.Fatalf("save: %v", err)
 	}
 	// 进行中任务的暂存文件与已结束任务的暂存文件各一份。
-	running, _ := s.NewArtifactWriter("op", 1)
-	running.Write([]byte("half"))
-	finished, _ := s.NewArtifactWriter("gone", 1)
-	finished.Write([]byte("half"))
+	stage := func(op string) *ArtifactWriter {
+		t.Helper()
+		writer, err := s.NewArtifactWriter(op, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write([]byte("half")); err != nil {
+			writer.Abort()
+			t.Fatal(err)
+		}
+		return writer
+	}
+	running := stage("op")
+	defer running.Abort()
+	finished := stage("gone")
+	// 模拟进程退出后遗留的暂存文件，句柄已关闭，内容未发布。
+	if err := finished.file.Close(); err != nil {
+		t.Fatal(err)
+	}
 	old := time.Now().Add(-48 * time.Hour)
 	for _, path := range []string{objectPath(s.artifactRoot, referenced), objectPath(s.artifactRoot, orphan), running.file.Name(), finished.file.Name()} {
 		if err := os.Chtimes(path, old, old); err != nil {
@@ -169,8 +184,8 @@ func TestArtifactGarbageCollectionSparesReferencedStagingAndYoungObjects(t *test
 	if _, err := os.Stat(running.file.Name()); err != nil {
 		t.Fatal("staging of a running operation was collected")
 	}
-	if _, err := os.Stat(finished.file.Name()); err == nil {
-		t.Fatal("stale staging of a finished operation survived")
+	if _, err := os.Stat(finished.file.Name()); !os.IsNotExist(err) {
+		t.Fatalf("expected stale staging to be removed, got %v", err)
 	}
 }
 

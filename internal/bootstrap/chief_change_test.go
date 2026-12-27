@@ -80,7 +80,7 @@ func TestChiefRetitlesAChapterAndUndoesIt(t *testing.T) {
 		return chiefCall("revert", "revert_change", `{"id":"`+records[0].ID+`"}`)
 	}
 	provider := &lazyProvider{replies: []func() litellmtest.Reply{
-		fixed(chiefCall("title", "propose_change", `{"reason":"用户想要更长的标题","chapters":[{"chapter":1,"title":"抵达云雾缭绕的山门"}]}`)),
+		fixed(chiefCall("title", "propose_change", `{"reason":"用户想要更长的标题","edit_chapters":[{"chapter":1,"title":"抵达云雾缭绕的山门"}]}`)),
 		fixed(litellmtest.Text("改好了。")),
 		fixed(chiefCall("history", "book_history", `{}`)),
 		history,
@@ -133,13 +133,13 @@ func TestChiefChangeWaitsForTheUserUnderManualApproval(t *testing.T) {
 		return chiefCall("withdraw", "revert_change", `{"id":"`+proposal.ID+`"}`)
 	}
 	provider := &lazyProvider{replies: []func() litellmtest.Reply{
-		fixed(chiefCall("title", "propose_change", `{"reason":"换标题","chapters":[{"chapter":1,"title":"山门"}]}`)),
+		fixed(chiefCall("title", "propose_change", `{"reason":"换标题","edit_chapters":[{"chapter":1,"title":"山门"}]}`)),
 		fixed(litellmtest.Text("等你确认。")),
-		fixed(chiefCall("title", "propose_change", `{"reason":"换个更好的标题","chapters":[{"chapter":1,"title":"云中山门"}]}`)),
+		fixed(chiefCall("title", "propose_change", `{"reason":"换个更好的标题","edit_chapters":[{"chapter":1,"title":"云中山门"}]}`)),
 		fixed(litellmtest.Text("换成这个了，等你确认。")),
 		withdraw,
 		fixed(litellmtest.Text("撤回了。")),
-		fixed(chiefCall("title", "propose_change", `{"reason":"换标题","chapters":[{"chapter":1,"title":"山门"}]}`)),
+		fixed(chiefCall("title", "propose_change", `{"reason":"换标题","edit_chapters":[{"chapter":1,"title":"山门"}]}`)),
 		fixed(litellmtest.Text("等你确认。")),
 	}}
 	api = newTestApp(openTestStore(t), bootstrap.Options{ChiefModels: scriptedModels{provider}})

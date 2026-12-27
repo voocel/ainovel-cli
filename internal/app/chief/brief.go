@@ -74,8 +74,8 @@ func progress(snap workbench.WorkbenchSnapshot) string {
 	switch {
 	case length.Fixed > 0:
 		return text + fmt.Sprintf("；篇幅由用户固定为 %d 章", length.Fixed)
-	case length.Final > 0:
-		return text + fmt.Sprintf("；篇幅交给 AI，已承诺 %d 章收官", length.Final)
+	case length.Closed:
+		return text + fmt.Sprintf("；篇幅交给 AI，蓝图已收官，全书 %d 章", length.Final)
 	default:
 		return text + "；篇幅交给 AI"
 	}

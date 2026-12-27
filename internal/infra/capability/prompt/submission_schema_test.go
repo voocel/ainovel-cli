@@ -10,28 +10,27 @@ import (
 // 每章都去确认前文全部事实；工作稿版本可选，模型就把整章正文抄进提交。每个 Worker 只公开
 // 有合法用途的参数，正文由宿主取本章工作稿装配（D86），参数里没有任何文档 ID（D66）。
 func TestSubmissionSchemaExposesOnlyUsableParameters(t *testing.T) {
-	planning := []string{"compass", "volumes", "arcs", "chapters"}
-	redeclare := []string{"confirm_facts", "remove_facts"}
-	drafts := []string{"workspace_key", "workspace_version", "workspace_versions"}
+	planning := []string{"compass", "add_volumes", "add_arcs", "add_chapters", "edit_volumes", "edit_arcs", "edit_chapters"}
+	drafts := []string{"workspace_key", "workspace_version", "workspace_versions", "confirm_facts", "remove_facts"}
 	cases := map[string]struct {
 		required, present, absent []string
 	}{
 		"architect.design": {
-			required: []string{"reason"}, present: append(append([]string{"entities", "facts"}, planning...), redeclare...),
+			required: []string{"reason"}, present: append([]string{"entities", "facts"}, planning...),
 			// 创作意图只装用户的原话（D70），任何 Worker 都不能提交它。
 			absent: append([]string{"intent", "outline"}, drafts...),
 		},
 		"writer.compose": {
 			required: []string{"reason", "facts"}, present: []string{"entities"},
-			absent: append(append(append(slices.Clone(drafts), planning...), redeclare...), "outline"),
+			absent: append(append(slices.Clone(drafts), planning...), "outline"),
 		},
 		// 审阅修订照章纲改正文，改不了章纲：否则写手能改大纲躲开“与章纲不符”的意见（D87）。
 		"writer.revise": {
-			required: []string{"reason"}, present: append([]string{"entities", "facts"}, redeclare...),
+			required: []string{"reason"}, present: []string{"entities", "facts"},
 			absent: append(append(slices.Clone(drafts), planning...), "outline"),
 		},
 		"writer.rework": {
-			required: []string{"reason", "outline"}, present: append([]string{"entities", "facts"}, redeclare...),
+			required: []string{"reason", "outline"}, present: []string{"entities", "facts"},
 			absent: append(slices.Clone(drafts), planning...),
 		},
 	}

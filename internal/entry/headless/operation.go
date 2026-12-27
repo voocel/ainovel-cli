@@ -53,7 +53,7 @@ func runOperationStart(ctx context.Context, api *bootstrap.App, args []string, s
 	policy := flags.String("approval", "manual", "auto、milestone 或 manual")
 	priority := flags.Int("priority", 0, "优先级")
 	var packIDs, profileRefs, dependencyIDs stringValues
-	flags.Var(&packIDs, "pack", "启用 Pack ID；可重复，启动时冻结最新 Revision")
+	flags.Var(&packIDs, "pack", "按顺序启用 Pack id 或 id@revision，可重复")
 	flags.Var(&profileRefs, "creator-profile", "启用 id@scope Creator Profile；可重复")
 	flags.Var(&dependencyIDs, "depends-on", "依赖的 Operation ID；可重复")
 	if err := flags.Parse(args); err != nil {
@@ -66,6 +66,10 @@ func runOperationStart(ctx context.Context, api *bootstrap.App, args []string, s
 	if err != nil {
 		return fmt.Errorf("read operation input: %w", err)
 	}
+	packs, err := resource.ParsePackRefs(packIDs)
+	if err != nil {
+		return err
+	}
 	profiles, err := parseCreatorProfileRefs(profileRefs)
 	if err != nil {
 		return err
@@ -73,7 +77,7 @@ func runOperationStart(ctx context.Context, api *bootstrap.App, args []string, s
 	operation, err := api.Tasks.StartOperation(ctx, task.StartOperationCommand{
 		OperationID: *id, ProjectID: *projectID, Kind: model.OperationKind(*kind), RunID: *runID,
 		Priority: *priority, Input: input,
-		Packs: packRefs(packIDs), CreatorProfiles: profiles, DependsOn: dependencyIDs,
+		Packs: packs, CreatorProfiles: profiles, DependsOn: dependencyIDs,
 		ApprovalPolicy: model.ApprovalPolicy(*policy), CreatedAt: time.Now().UTC(),
 	})
 	return writeResult(stdout, operation, err)
@@ -85,7 +89,7 @@ func runOperationRestart(ctx context.Context, api *bootstrap.App, args []string,
 	id := flags.String("id", "", "新 Operation ID")
 	policy := flags.String("approval", "", "新审批策略；默认沿用")
 	var packIDs, profileRefs stringValues
-	flags.Var(&packIDs, "pack", "使用最新 Pack Revision；可重复；不传则沿用旧 Revision")
+	flags.Var(&packIDs, "pack", "按顺序启用 Pack id 或 id@revision，不传则沿用旧 Revision")
 	flags.Var(&profileRefs, "creator-profile", "使用最新 id@scope Profile；可重复；不传则沿用旧 Revision")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -94,12 +98,11 @@ func runOperationRestart(ctx context.Context, api *bootstrap.App, args []string,
 		return fmt.Errorf("operation restart 需要 --from --id")
 	}
 	// nil 表示沿用旧 Revision，所以只在显式传入时构造引用。
-	var packs []resource.PackRef
-	if len(packIDs) != 0 {
-		packs = packRefs(packIDs)
+	packs, err := resource.ParsePackRefs(packIDs)
+	if err != nil {
+		return err
 	}
 	var profiles []resource.CreatorProfileRef
-	var err error
 	if len(profileRefs) != 0 {
 		profiles, err = parseCreatorProfileRefs(profileRefs)
 		if err != nil {

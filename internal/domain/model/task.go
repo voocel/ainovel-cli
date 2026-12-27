@@ -115,15 +115,25 @@ func (v DevelopPlanInput) Validate() error {
 	return nil
 }
 
+// ThreadEvidence 冻结派发时各长线的正文证据。裁定可在作品版本不变时产生，
+// 所以它是任务输入的一部分，随任务进入视图缓存键。
+type ThreadEvidence map[string]ThreadResult
+
+type ThreadResult struct {
+	Advanced string `json:"advanced,omitempty"` // 最近确认推进的章节计划 ID
+	Answered bool   `json:"answered,omitempty"`
+}
+
 // RevisePlanInput 的 Basis 是扩窗所依据的窗口审阅裁定基线（D51）：相干要求或正文
 // 再变化时扩窗任务失效，先重审再扩。
 type RevisePlanInput struct {
-	FixedChapters       int           `json:"fixed_chapters,omitempty"`
-	ExistingChapters    int           `json:"existing_chapters"`
-	ReviewNotes         []string      `json:"review_notes,omitempty"`
-	PendingRequirements []string      `json:"pending_requirements,omitempty"`
-	Basis               EvidenceBasis `json:"basis,omitzero"`
-	Goal                string        `json:"goal,omitempty"`
+	Threads             ThreadEvidence `json:"thread_evidence,omitempty"`
+	FixedChapters       int            `json:"fixed_chapters,omitempty"`
+	ExistingChapters    int            `json:"existing_chapters"`
+	ReviewNotes         []string       `json:"review_notes,omitempty"`
+	PendingRequirements []string       `json:"pending_requirements,omitempty"`
+	Basis               EvidenceBasis  `json:"basis,omitzero"`
+	Goal                string         `json:"goal,omitempty"`
 }
 
 func (v RevisePlanInput) Validate() error {
@@ -153,10 +163,11 @@ func (v ReviseCanonInput) Validate() error {
 // 不相干的用户专属变化（锁定、审批、其他章的要求）只让提案重定位。章号是章节计划的位置
 // （D66），不在任务输入里另存一份。
 type WriteChapterInput struct {
-	ChapterPlanID string        `json:"chapter_plan_id"`
-	Directives    []Directive   `json:"directives,omitempty"`
-	Basis         EvidenceBasis `json:"basis,omitzero"`
-	Goal          string        `json:"goal,omitempty"`
+	Threads       ThreadEvidence `json:"thread_evidence,omitempty"`
+	ChapterPlanID string         `json:"chapter_plan_id"`
+	Directives    []Directive    `json:"directives,omitempty"`
+	Basis         EvidenceBasis  `json:"basis,omitzero"`
+	Goal          string         `json:"goal,omitempty"`
 }
 
 func (v WriteChapterInput) Validate() error {
@@ -232,12 +243,16 @@ type ReviewRangeInput struct {
 	Goal          string          `json:"goal,omitempty"`
 }
 
-// Requirement 是审阅要核验的一项要求：用户要求或意图条目（D62）。Settle 表示本窗口
+// Requirement 是审阅要核验的一项要求或长线进展。Settle 表示本窗口
 // 必须给出结论（satisfied 或 violated），不得 pending。
 type Requirement struct {
-	ID     string `json:"id"`
-	Text   string `json:"text"`
-	Settle bool   `json:"settle,omitempty"`
+	ChapterIDs      []string `json:"chapter_ids,omitempty"`       // 本窗口内命中的章节，空表示整个窗口
+	RequireQuote    bool     `json:"require_quote,omitempty"`     // 判满足时须引用本窗口正文
+	AnswerChapterID string   `json:"answer_chapter_id,omitempty"` // 宿主用来定位未兑现的作答
+	Observation     bool     `json:"observation,omitempty"`       // 只记录进展，不因未推进强制改稿
+	ID              string   `json:"id"`
+	Text            string   `json:"text"`
+	Settle          bool     `json:"settle,omitempty"`
 }
 
 func (v ReviewRangeInput) Validate() error {
@@ -254,6 +269,17 @@ func (v ReviewRangeInput) Validate() error {
 		}
 		if _, ok := seen[requirement.ID]; ok {
 			return fmt.Errorf("duplicate review requirement %q: %w", requirement.ID, ErrInvalid)
+		}
+		if requirement.Observation && requirement.Settle {
+			return fmt.Errorf("observation %q cannot require settlement: %w", requirement.ID, ErrInvalid)
+		}
+		for _, id := range requirement.ChapterIDs {
+			if !slices.Contains(v.ChapterIDs, id) {
+				return fmt.Errorf("requirement %q refers outside the review range: %w", requirement.ID, ErrInvalid)
+			}
+		}
+		if id := requirement.AnswerChapterID; id != "" && (!requirement.Settle || !slices.Contains(v.ChapterIDs, id)) {
+			return fmt.Errorf("answer %q must settle in its chapter's review window: %w", requirement.ID, ErrInvalid)
 		}
 		seen[requirement.ID] = struct{}{}
 	}
@@ -289,13 +315,26 @@ func (v ReviewRangeInput) AdmitsFinding(finding ReviewFinding) error {
 		return fmt.Errorf("finding chapter %q is outside the requested range; attach cross-chapter issues to the most relevant chapter in range: %w",
 			finding.ChapterID, ErrInvalid)
 	}
-	if finding.Requirement != "" && !slices.ContainsFunc(v.Requirements, func(r Requirement) bool { return r.ID == finding.Requirement }) {
+	index := slices.IndexFunc(v.Requirements, func(r Requirement) bool { return r.ID == finding.Requirement })
+	if finding.Requirement != "" && index < 0 {
 		ids := make([]string, 0, len(v.Requirements))
 		for _, r := range v.Requirements {
 			ids = append(ids, r.ID)
 		}
 		return fmt.Errorf("requirement %q is not one of this review's requirements %q; link only those ids, and leave requirement empty for any other issue: %w",
 			finding.Requirement, ids, ErrInvalid)
+	}
+	if index >= 0 {
+		r := v.Requirements[index]
+		if r.Observation {
+			return fmt.Errorf("observation %q cannot block a chapter, report pending instead: %w", r.ID, ErrInvalid)
+		}
+		if r.AnswerChapterID != "" && r.AnswerChapterID != finding.ChapterID {
+			return fmt.Errorf("attach the missing answer to the chapter specified by %q: %w", r.Text, ErrInvalid)
+		}
+		if len(r.ChapterIDs) != 0 && !slices.Contains(r.ChapterIDs, finding.ChapterID) {
+			return fmt.Errorf("该章不在要求 %q 的适用范围内，请只检查标出的章节并把发现挂到实际违反要求的章节: %w", r.ID, ErrInvalid)
+		}
 	}
 	if finding.Severity != FindingBlocking || !slices.Contains(v.Reviewed, finding.ChapterID) {
 		return nil
@@ -359,8 +398,8 @@ func validateEvidenceBasis(name string, basis EvidenceBasis) error {
 	return basis.Validate()
 }
 
-// taskDirectives 返回任务输入携带的用户要求（§4.9）；不装配要求的种类返回空。
-func taskDirectives(input TaskInput) []Directive {
+// TaskDirectives 返回当前章节任务命中的用户要求。
+func TaskDirectives(input TaskInput) []Directive {
 	switch value := input.(type) {
 	case *WriteChapterInput:
 		return value.Directives

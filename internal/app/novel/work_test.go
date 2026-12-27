@@ -44,7 +44,7 @@ func directiveIDs(directives []model.Directive) []string {
 func TestChapterWorkCarriesCoveringDirectives(t *testing.T) {
 	project := directiveTestProject()
 	run := model.CreationRun{ID: "run-1", ProjectID: "book-1"}
-	write := writeWork(project, run, chapterSlot{number: 1, plan: project.Plan[2]})
+	write := writeWork(project, run, chapterSlot{number: 1, plan: project.Plan[2]}, nil)
 	if got := directiveIDs(write.Input.(model.WriteChapterInput).Directives); !slices.Equal(got, []string{"d-all", "d-arc"}) {
 		t.Fatalf("write directives = %v", got)
 	}
@@ -98,7 +98,7 @@ func TestReviewWorkCarriesWindowRequirements(t *testing.T) {
 func TestWriteInputWithoutDirectivesOmitsTheField(t *testing.T) {
 	project := directiveTestProject()
 	project.Directives = nil
-	work := writeWork(project, model.CreationRun{ID: "run-1"}, chapterSlot{number: 1, plan: project.Plan[2]})
+	work := writeWork(project, model.CreationRun{ID: "run-1"}, chapterSlot{number: 1, plan: project.Plan[2]}, nil)
 	encoded, err := json.Marshal(work.Input)
 	if err != nil {
 		t.Fatalf("encode write input: %v", err)

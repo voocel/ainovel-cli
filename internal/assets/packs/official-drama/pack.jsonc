@@ -1,0 +1,31 @@
+{
+  "id": "official-drama",
+  "version": "1",
+  "name": "短剧创作",
+  "category": "形式",
+  "description": "一章一集，按场次、动作和对白写可拍的剧本。",
+  "prompts": {
+    "architect.story_design": "story_design.md",
+    "writer.chapter_plan": "chapter_plan.md",
+    "writer.chapter_draft": "chapter_draft.md",
+    "writer.rewrite": "rewrite.md",
+    "editor.style_review": "style_review.md"
+  },
+  "replace": [
+    "writer.chapter_plan",
+    "writer.chapter_draft",
+    "writer.rewrite",
+    "editor.style_review"
+  ],
+  "context": {
+    "prioritize": [
+      "relationships",
+      "character_knowledge"
+    ]
+  },
+  "review": {
+    "focus": [
+      "开场的画面能否让观众直接看出冲突？"
+    ]
+  }
+}

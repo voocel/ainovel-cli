@@ -33,11 +33,12 @@ func TestEnsureSchemaIsIdempotentAndRejectsForeignVersions(t *testing.T) {
 		t.Fatalf("close database: %v", err)
 	}
 
-	// 报错要让用户知道是哪个库、怎样处理：旧库改名重开，新库升级程序。
+	// 报错要让用户知道是哪个库、怎样处理：定版之前的旧库改名重开，新库升级程序；定版之后的
+	// 旧库自动迁移（见 TestMigrateV11MovesIntentionsIntoTheRoadmap）。
 	for _, tc := range []struct {
 		version int
 		way     string
-	}{{schemaVersion - 1, "改名备份"}, {schemaVersion + 1, "升级程序"}} {
+	}{{frozenSchemaVersion - 1, "改名备份"}, {schemaVersion + 1, "升级程序"}} {
 		markSchemaVersion(t, path, tc.version)
 		third, err := Open(ctx, path)
 		if err == nil {

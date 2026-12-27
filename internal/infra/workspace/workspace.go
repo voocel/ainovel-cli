@@ -42,6 +42,13 @@ func New(authorityStore *store.Store) *Service {
 
 // PutChapter 整篇覆盖本任务的章节工作稿。
 func (s *Service) PutChapter(ctx context.Context, operationID string, draft Draft, attempt int, updatedAt time.Time) (model.WorkspaceArtifact, error) {
+	_, previous, err := s.draft(ctx, operationID)
+	if err != nil && !errors.Is(err, model.ErrNotFound) {
+		return model.WorkspaceArtifact{}, err
+	}
+	if err == nil && previous.Revision == draft.Revision && slices.Equal(previous.Chapter.Blocks, draft.Chapter.Blocks) {
+		return model.WorkspaceArtifact{}, fmt.Errorf("工作稿未发生变化，仍有 %d 字，请直接修改有问题的段落或提交现稿: %w", draft.Chapter.Runes(), model.ErrInvalid)
+	}
 	return s.put(ctx, operationID, draft, nil, attempt, updatedAt)
 }
 
@@ -59,8 +66,13 @@ func (s *Service) ReplaceChapterBlock(
 	attempt int,
 	updatedAt time.Time,
 ) (model.WorkspaceArtifact, error) {
-	if strings.TrimSpace(blockID) == "" || strings.TrimSpace(text) == "" {
-		return model.WorkspaceArtifact{}, fmt.Errorf("block id and text are required: %w", model.ErrInvalid)
+	return s.EditChapterBlock(ctx, operationID, blockID, "", text, attempt, updatedAt)
+}
+
+// EditChapterBlock 的原文为空时替换整段，否则只改唯一匹配的片段。
+func (s *Service) EditChapterBlock(ctx context.Context, operationID, blockID, original, text string, attempt int, updatedAt time.Time) (model.WorkspaceArtifact, error) {
+	if strings.TrimSpace(blockID) == "" {
+		return model.WorkspaceArtifact{}, fmt.Errorf("block id is required: %w", model.ErrInvalid)
 	}
 	artifact, draft, err := s.draft(ctx, operationID)
 	if err != nil {
@@ -70,7 +82,21 @@ func (s *Service) ReplaceChapterBlock(
 	if index < 0 {
 		return model.WorkspaceArtifact{}, fmt.Errorf("chapter block %q: %w", blockID, ErrBlockNotFound)
 	}
-	draft.Chapter.Blocks[index].Text = text
+	if original != "" {
+		before := draft.Chapter.Blocks[index].Text
+		if strings.Count(before, original) != 1 {
+			return model.WorkspaceArtifact{}, fmt.Errorf("段落 %s 中未找到唯一的 original，请用 workspace_read 核对原文: %w", blockID, model.ErrInvalid)
+		}
+		text = strings.Replace(before, original, text, 1)
+	}
+	switch {
+	case draft.Chapter.Blocks[index].Text == text:
+		return model.WorkspaceArtifact{}, fmt.Errorf("段落 %s 未发生变化，工作稿仍有 %d 字。请换一处增删，不要重发相同内容: %w", blockID, draft.Chapter.Runes(), model.ErrInvalid)
+	case text == "":
+		draft.Chapter.Blocks = slices.Delete(draft.Chapter.Blocks, index, index+1)
+	default:
+		draft.Chapter.Blocks[index].Text = text
+	}
 	return s.put(ctx, operationID, draft, &artifact.Version, attempt, updatedAt)
 }
 

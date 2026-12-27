@@ -1,0 +1,23 @@
+{
+  "id": "official-longform",
+  "version": "1",
+  "name": "长篇叙事与伏笔",
+  "category": "技法",
+  "description": "沿故事弧推进长线，追踪承诺、回响和兑现。",
+  "prompts": {
+    "architect.arc_expand": "arc_expand.md",
+    "writer.chapter_plan": "chapter_plan.md"
+  },
+  "context": {
+    "prioritize": [
+      "foreshadowing",
+      "historical_events",
+      "character_knowledge"
+    ]
+  },
+  "review": {
+    "focus": [
+      "本弧哪些承诺已经兑现，哪些只被提及而未推进？请给出章号。"
+    ]
+  }
+}

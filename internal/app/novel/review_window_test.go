@@ -38,6 +38,55 @@ func check(id, status string) model.RequirementCheck {
 	return model.RequirementCheck{ID: id, Status: status}
 }
 
+func TestThreadProgressUsesReviewedProse(t *testing.T) {
+	project := withCompass(novelFixture(t, 3, 3))
+	thread := model.StoryThread{ID: "t1", Name: "归途", Question: "谁带他回家", Answer: project.Plan[4].ID}
+	project.Compass.Threads = []model.StoryThread{thread}
+	var ids []string
+	for i, chapter := range project.Manuscript {
+		project.Plan[i+2].Threads = []string{thread.ID}
+		ids = append(ids, chapter.ID)
+	}
+	run := testRun(6, 2)
+	next := func(verdicts ...StoredVerdict) creation.WorkItem {
+		t.Helper()
+		step, err := (Policy{}).Next(project, run, Evidence{Verdicts: verdicts})
+		if err != nil || step.Work == nil {
+			t.Fatalf("next = %+v, %v", step, err)
+		}
+		return *step.Work
+	}
+	input := next().Input.(model.ReviewRangeInput)
+	if len(input.Requirements) != 4 || !input.Requirements[0].Settle || !input.Requirements[0].RequireQuote || !input.Requirements[1].Observation || !input.Requirements[2].Observation || input.Requirements[3].ID != premiseCheck("故事").ID {
+		t.Fatalf("window = %+v", input.Requirements)
+	}
+	answer, first, second := input.Requirements[0].ID, input.Requirements[1].ID, input.Requirements[2].ID
+	if err := input.AdmitsFinding(model.ReviewFinding{ChapterID: ids[0], Requirement: answer, Severity: model.FindingBlocking}); err == nil {
+		t.Fatal("作答缺失不应让同一窗口的其他章返工")
+	}
+	old := storedTestVerdict("old", 1, ids, nil, check(first, model.CheckSatisfied), check(second, model.CheckPending))
+	evidence := ThreadEvidence(project, CurrentVerdicts([]StoredVerdict{old}))
+	if got := evidence[thread.ID]; got.Advanced != project.Plan[2].ID || got.Answered {
+		t.Fatalf("提及和预定作答都不能算进展: %+v", got)
+	}
+	if work := next(old); work.Kind != model.OperationReviewRange {
+		t.Fatalf("漏审作答须补审: %+v", work)
+	}
+	pass := storedTestVerdict("pass", 2, ids, nil, check(first, model.CheckSatisfied), check(second, model.CheckPending), check(answer, model.CheckSatisfied))
+	plan := next(old, pass).Input.(model.RevisePlanInput)
+	if got := plan.Threads[thread.ID]; got.Advanced != thread.Answer || !got.Answered {
+		t.Fatalf("规划未收到作答证据: %+v", got)
+	}
+	fail := storedTestVerdict("fail", 3, ids, []model.ReviewFinding{{ChapterID: ids[2], Severity: model.FindingBlocking, Requirement: answer, Note: "没有回答"}}, check(answer, model.CheckViolated))
+	if work := next(pass, fail); work.Kind != model.OperationRewriteChapter || work.Input.(model.RewriteChapterInput).ChapterID != ids[2] {
+		t.Fatalf("未兑现的作答应修改对应章: %+v", work)
+	}
+	project.Compass.Threads[0].Question = "他们为何离家"
+	if work := next(pass); work.Kind != model.OperationReviewRange {
+		t.Fatalf("题意变化后须重新核验: %+v", work)
+	}
+}
+
 func requirementEnds(list []requirement, _ []model.Directive) map[string]int {
 	ends := make(map[string]int, len(list))
 	for _, r := range list {
@@ -101,10 +150,67 @@ func TestSatisfiedRequirementsFollowTheGate(t *testing.T) {
 	}
 }
 
+func TestTimedPremiseFollowsChapterAndReview(t *testing.T) {
+	project := novelFixture(t, 12, 12)
+	project.Intent.Premise = "第三章让她取得物证。母亲相信父亲，第七章之前她不能知道物证。第10章才揭开谜底。第十二章必须交代代价。"
+	for i := range project.Manuscript {
+		project.Manuscript[i].Blocks[0].Text = "正文"
+	}
+	ledger := newReviewLedger(project, 12, nil)
+	for start, end := range map[int]int{0: 6, 6: 9} {
+		if ids, closed := ledger.chunk(start, 12); !closed || len(ids) != end-start {
+			t.Fatalf("审阅应截止第 %d 章，得到 %v，封口 %v", end, ids, closed)
+		}
+	}
+	scope := []string{ledger.chapters[2].ID, ledger.chapters[6].ID}
+	input := model.ReviewRangeInput{ChapterIDs: scope, Requirements: ledger.window(scope)}
+	for _, req := range input.Requirements {
+		if !strings.Contains(req.Text, "母亲相信父亲") {
+			continue
+		}
+		if !slices.Equal(req.ChapterIDs, scope[:1]) || input.AdmitsFinding(model.ReviewFinding{ChapterID: scope[1], Severity: model.FindingBlocking, Requirement: req.ID}) == nil {
+			t.Fatalf("timing issue attached to wrong chapter: %+v", req)
+		}
+	}
+	for _, tc := range []struct {
+		n     int
+		want  string
+		count int
+	}{{3, "母亲相信父亲", 3}, {6, "不能知道", 2}, {7, "才揭开", 1}, {10, "才揭开", 1}, {12, "交代代价", 1}} {
+		checks := ledger.window([]string{ledger.chapters[tc.n-1].ID})
+		if !slices.ContainsFunc(checks, func(r model.Requirement) bool { return strings.Contains(r.Text, tc.want) }) ||
+			len(checks) != tc.count+1 || slices.ContainsFunc(checks, func(r model.Requirement) bool { return !r.Settle }) {
+			t.Fatalf("chapter %d: checks=%v", tc.n, checks)
+		}
+	}
+}
+
+func TestDeadlineAndFinaleAreCheckedSeparately(t *testing.T) {
+	project := novelFixture(t, 12, 12)
+	project.Intent.Premise = "第七章之前必须找到船票。结尾必须交代渡船是否靠岸、父亲为何签字、弟弟的下落，并让她付出代价。"
+	ledger := newReviewLedger(project, 12, nil)
+	first, deadline, last := ledger.chapters[0].ID, ledger.chapters[5].ID, ledger.chapters[11].ID
+	if ledger.window([]string{first})[0].Settle || !ledger.window([]string{deadline})[0].Settle {
+		t.Fatal("期限内允许等待，到期必须核验")
+	}
+	brief := RequirementsByChapter(project, 12)[12]
+	checks := ledger.window([]string{ledger.chapters[10].ID, last})
+	if len(brief) != 4 || len(checks) != 5 {
+		t.Fatalf("终章约定未逐项进入工作台和审阅任务 %v %v", brief, checks)
+	}
+	for i, item := range brief {
+		r := checks[i]
+		if r.ID != item.ID || r.AnswerChapterID != last || !r.RequireQuote || !r.Settle {
+			t.Fatalf("未按终章原文独立核验 %+v", r)
+		}
+	}
+}
+
 func requirementWant(t *testing.T, work creation.WorkItem, settle map[string]bool) {
 	t.Helper()
 	input := work.Input.(model.ReviewRangeInput)
 	got := make(map[string]bool, len(input.Requirements))
+	settle[premiseCheck("故事").ID] = true
 	for _, r := range input.Requirements {
 		got[r.ID] = r.Settle
 	}
@@ -212,7 +318,7 @@ func TestExtendCarriesPendingRequirements(t *testing.T) {
 		check("directive:d-arc", model.CheckSatisfied), check("directive:d-range", model.CheckSatisfied),
 	)}}
 	assertStep(t, project, testRun(5, 1), evidence, stepWant{
-		kind: model.OperationRevisePlan, id: "run:book:1:plan:extend:3:f5:s0:e0",
+		kind: model.OperationRevisePlan, id: "run:book:1:plan:extend:3:f5",
 		check: func(t *testing.T, work creation.WorkItem) {
 			got := work.Input.(model.RevisePlanInput).PendingRequirements
 			if !slices.Equal(got, []string{"主角登场", "弧九换视角（作用域：大纲中尚不存在的节点）"}) {
@@ -226,7 +332,7 @@ func TestExtendCarriesPendingRequirements(t *testing.T) {
 // 禁止项与作用域落在全书之外的不带。
 func TestDevelopCarriesPendingRequirements(t *testing.T) {
 	assertStep(t, requirementFixture(t, 0, 0), testRun(5, 1), Evidence{}, stepWant{
-		kind: model.OperationDevelopPlan, id: "run:book:1:plan:f5:s0:e0",
+		kind: model.OperationDevelopPlan, id: "run:book:1:plan:f5",
 		check: func(t *testing.T, work creation.WorkItem) {
 			got := work.Input.(model.DevelopPlanInput).PendingRequirements
 			if !slices.Equal(got, []string{
@@ -280,7 +386,7 @@ func sizedFixture(t *testing.T, plans int, runes ...int) projectdoc.Snapshot {
 }
 
 func reviewOf(chapters ...string) stepWant {
-	return stepWant{kind: model.OperationReviewRange, id: reviewOperationID("run:book:1", 2, model.ReviewRangeInput{ChapterIDs: chapters}), check: func(t *testing.T, work creation.WorkItem) {
+	return stepWant{kind: model.OperationReviewRange, id: reviewOperationID("run:book:1", 2, fixtureReview(chapters)), check: func(t *testing.T, work creation.WorkItem) {
 		if got := work.Input.(model.ReviewRangeInput).ChapterIDs; !slices.Equal(got, chapters) {
 			t.Fatalf("review chapters = %v, want %v", got, chapters)
 		}
@@ -345,7 +451,7 @@ func TestExtendCarriesNotesAcrossWindows(t *testing.T) {
 			[]model.ReviewFinding{{ChapterID: chapters[0], Severity: model.FindingNote, Note: note}})
 	}
 	notes := func(want ...string) stepWant {
-		return stepWant{kind: model.OperationRevisePlan, id: "run:book:1:plan:extend:6:f0:s0:e0", check: func(t *testing.T, work creation.WorkItem) {
+		return stepWant{kind: model.OperationRevisePlan, id: "run:book:1:plan:extend:6:f0", check: func(t *testing.T, work creation.WorkItem) {
 			if got := work.Input.(model.RevisePlanInput).ReviewNotes; !slices.Equal(got, want) {
 				t.Fatalf("review notes = %q, want %q", got, want)
 			}
@@ -402,7 +508,7 @@ func TestReviewWindowsFollowArcs(t *testing.T) {
 	}
 	assertStep(t, splitArc(t, novelFixture(t, 6, 6), 4), run,
 		Evidence{Verdicts: []StoredVerdict{noted("review-a", 1, arc, "节奏偏慢"), noted("review-b", 2, last, "动机要更明确")}},
-		stepWant{kind: model.OperationRevisePlan, id: "run:book:1:plan:extend:6:f0:s0:e0", check: func(t *testing.T, work creation.WorkItem) {
+		stepWant{kind: model.OperationRevisePlan, id: "run:book:1:plan:extend:6:f0", check: func(t *testing.T, work creation.WorkItem) {
 			if got := work.Input.(model.RevisePlanInput).ReviewNotes; !slices.Equal(got, []string{"动机要更明确"}) {
 				t.Fatalf("review notes = %q, want only the last arc", got)
 			}

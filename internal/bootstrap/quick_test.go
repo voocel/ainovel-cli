@@ -389,9 +389,9 @@ func TestQuickWriteExtendsGoalWithRollingPlan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("grow goal: %v", err)
 	}
-	// 修订序列：扩窗 6、第 4 章 7、第 5 章 8；审阅不产生修订。
+	// 修订序列：撤回第 3 章的收官 6、扩窗 7、第 4 章 8、第 5 章 9；审阅不产生修订（D98）。
 	// 调用序列：前三章的窗口审阅仍有效（篇幅不进证据基线），扩窗、写两章、末窗审阅，共 +4。
-	if grown.RunState != model.RunCompleted || grown.Revision != 8 ||
+	if grown.RunState != model.RunCompleted || grown.Revision != 9 ||
 		grown.RunID != "run:grow-book:2" || len(grown.Chapters) != 5 || executor.calls != 9 {
 		t.Fatalf("grown = %#v, executor calls = %d", grown, executor.calls)
 	}
@@ -894,12 +894,14 @@ type scriptedQuickExecutor struct {
 	unmetRemaining int
 	// rewrites：按章记录重写轮次，让 canon 前值在多轮重写间保持连续。
 	rewrites map[string]int
-	// finale/horizon/raiseTo：篇幅交给 AI 时的规划（D63）——每次规划不越过 horizon 章（脚本
-	// 自己的节奏，默认 50，不写进罗盘：篇幅不预计，D96），蓝图够到 finale 章时声明收官；
-	// raiseTo 非零时扩窗申请更高的篇幅上限。
-	finale, horizon, raiseTo int
+	// finale/horizon：篇幅交给 AI 时的规划（D98）——每次规划不越过 horizon 章（脚本自己的
+	// 节奏，默认 50），蓝图够到 finale 章时把最后一个故事弧标为终章弧。
+	finale, horizon int
 	// batch：每次规划追加的章数（D67 由规划者决定），0 取 3。
 	batch int
+	// arcs：扩窗时开新的故事弧，否则接在第一个弧里。增改故事弧是 milestone（§5.4），
+	// milestone 档下这样的扩窗要等用户裁决。
+	arcs bool
 }
 
 func newQuickTestApp(t *testing.T, executor *scriptedQuickExecutor) *testApp {
@@ -913,30 +915,46 @@ func newQuickTestApp(t *testing.T, executor *scriptedQuickExecutor) *testApp {
 
 func (e *scriptedQuickExecutor) Identity() string { return prompt.ExecutorIdentity }
 
-// planCompass 返回本次规划的末章与罗盘补丁：罗盘总带一条长线（D91），固定篇幅时只写终局。
-// 章数由"模型"自定（D67）：每次追加 batch 章，不越过固定篇幅与脚本的 horizon，至少追加
-// 一章；蓝图够到 finale 章时声明收官。
-func (e *scriptedQuickExecutor) planCompass(fixed, existing int, extending bool) (int, []model.Patch, error) {
-	batch := cmp.Or(e.batch, 3)
-	compass := model.Compass{Ending: "送完最后一封信", Threads: []model.StoryThread{{ID: "t1", Name: "信", Question: "最后一封信能否送到"}}}
-	last := min(existing+batch, fixed)
+// plan 返回一次规划的补丁：罗盘总带一条长线（D91）；章数由"模型"自定（D67）：每次追加
+// batch 章，不越过固定篇幅与脚本的 horizon，至少追加一章。新章接在 arc 下（不存在就一并
+// 开出来）；蓝图够到全书末章（固定篇幅或 finale）时把 arc 标为终章弧（D98）。
+func (e *scriptedQuickExecutor) plan(fixed, existing int, arc model.PlanNode, open bool) ([]model.Patch, error) {
+	last := min(existing+cmp.Or(e.batch, 3), fixed)
 	if fixed == 0 {
-		last = max(existing+1, min(existing+batch, cmp.Or(e.horizon, 50)))
-		if extending && e.raiseTo > 0 {
-			compass.ScaleMax = e.raiseTo
-		}
-		if e.finale > 0 && last >= e.finale {
-			last, compass.Final = e.finale, e.finale
+		last = max(existing+1, min(existing+cmp.Or(e.batch, 3), cmp.Or(e.horizon, 50)))
+		if e.finale > 0 {
+			last = min(last, e.finale)
 		}
 	}
-	content, err := json.Marshal(compass)
-	if err != nil {
-		return 0, nil, err
+	arc.Finale = last == cmp.Or(fixed, e.finale)
+	values := []any{model.Compass{Ending: "送完最后一封信", Threads: []model.StoryThread{{ID: "t1", Name: "信", Question: "最后一封信能否送到"}}}}
+	if open || arc.Finale {
+		values = append(values, arc)
 	}
-	return last, []model.Patch{{
-		Document: model.DocumentRef{Kind: model.DocumentCompass, ID: model.SingletonDocumentID}, Operation: model.PatchPut, Content: content,
-	}}, nil
+	for number := existing + 1; number <= last; number++ {
+		values = append(values, model.PlanNode{
+			ID: fmt.Sprintf("chapter-plan-%d", number), Kind: model.PlanChapter, Turn: "转折",
+			ParentID: arc.ID, Order: number, Title: fmt.Sprintf("第%d章", number),
+			Summary: fmt.Sprintf("送出第%d封关键书信", number),
+		})
+	}
+	patches := make([]model.Patch, 0, len(values))
+	for _, value := range values {
+		content, err := json.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		ref := model.DocumentRef{Kind: model.DocumentCompass, ID: model.SingletonDocumentID}
+		if node, ok := value.(model.PlanNode); ok {
+			ref = model.DocumentRef{Kind: model.DocumentPlan, ID: node.ID}
+		}
+		patches = append(patches, model.Patch{Document: ref, Operation: model.PatchPut, Content: content})
+	}
+	return patches, nil
 }
+
+// firstArc 是开篇的故事弧；不开新弧时后续章节都接在它下面。
+var firstArc = model.PlanNode{ID: "arc-1", Kind: model.PlanArc, ParentID: "volume-1", Order: 1, Title: "启程", Summary: "邮差追索身份与收信人"}
 
 func (e *scriptedQuickExecutor) Execute(ctx context.Context, operation model.Operation) (model.OperationOutcome, error) {
 	e.calls++
@@ -961,57 +979,33 @@ func (e *scriptedQuickExecutor) Execute(ctx context.Context, operation model.Ope
 		patches = append(patches, model.Patch{
 			Document: model.DocumentRef{Kind: model.DocumentEntity, ID: "hero"}, Operation: model.PatchPut, Content: hero,
 		})
-		values := []model.PlanNode{
-			{ID: "volume-1", Kind: model.PlanVolume, Order: 1, Title: "余信", Summary: "完成亡者留下的托付"},
-			{ID: "arc-1", Kind: model.PlanArc, ParentID: "volume-1", Order: 1, Title: "启程", Summary: "邮差追索身份与收信人"},
-		}
-		last, compass, err := e.planCompass(input.FixedChapters, 0, false)
+		volume, err := json.Marshal(model.PlanNode{ID: "volume-1", Kind: model.PlanVolume, Order: 1, Title: "余信", Summary: "完成亡者留下的托付"})
 		if err != nil {
 			return model.OperationOutcome{}, err
 		}
-		patches = append(patches, compass...)
-		for number := 1; number <= last; number++ {
-			values = append(values, model.PlanNode{
-				ID: fmt.Sprintf("chapter-plan-%d", number), Kind: model.PlanChapter, Turn: "转折",
-				ParentID: "arc-1", Order: number, Title: fmt.Sprintf("第%d章", number),
-				Summary: fmt.Sprintf("送出第%d封关键书信", number),
-			})
+		patches = append(patches, model.Patch{Document: model.DocumentRef{Kind: model.DocumentPlan, ID: "volume-1"}, Operation: model.PatchPut, Content: volume})
+		plan, err := e.plan(input.FixedChapters, 0, firstArc, true)
+		if err != nil {
+			return model.OperationOutcome{}, err
 		}
-		for _, value := range values {
-			content, err := json.Marshal(value)
-			if err != nil {
-				return model.OperationOutcome{}, err
-			}
-			patches = append(patches, model.Patch{
-				Document:  model.DocumentRef{Kind: model.DocumentPlan, ID: value.ID},
-				Operation: model.PatchPut, Content: content,
-			})
-		}
+		patches = append(patches, plan...)
 	case model.OperationRevisePlan:
 		input, err := model.TaskInputAs[model.RevisePlanInput](operation)
 		if err != nil {
 			return model.OperationOutcome{}, err
 		}
-		last, compass, err := e.planCompass(input.FixedChapters, input.ExistingChapters, true)
+		arc := firstArc
+		if e.arcs {
+			arc = model.PlanNode{
+				ID: fmt.Sprintf("arc-%d", input.ExistingChapters+1), Kind: model.PlanArc, ParentID: "volume-1",
+				Order: input.ExistingChapters + 1, Title: "续程", Summary: "信件指向新的收信人",
+			}
+		}
+		plan, err := e.plan(input.FixedChapters, input.ExistingChapters, arc, e.arcs)
 		if err != nil {
 			return model.OperationOutcome{}, err
 		}
-		patches = append(patches, compass...)
-		for number := input.ExistingChapters + 1; number <= last; number++ {
-			node := model.PlanNode{
-				ID: fmt.Sprintf("chapter-plan-%d", number), Kind: model.PlanChapter, Turn: "转折",
-				ParentID: "arc-1", Order: number, Title: fmt.Sprintf("第%d章", number),
-				Summary: fmt.Sprintf("送出第%d封关键书信", number),
-			}
-			content, err := json.Marshal(node)
-			if err != nil {
-				return model.OperationOutcome{}, err
-			}
-			patches = append(patches, model.Patch{
-				Document:  model.DocumentRef{Kind: model.DocumentPlan, ID: node.ID},
-				Operation: model.PatchPut, Content: content,
-			})
-		}
+		patches = append(patches, plan...)
 	case model.OperationWriteChapter:
 		input, err := model.TaskInputAs[model.WriteChapterInput](operation)
 		if err != nil {
@@ -1070,6 +1064,21 @@ func (e *scriptedQuickExecutor) Execute(ctx context.Context, operation model.Ope
 					ChapterID: e.blockChapter, Severity: model.FindingBlocking, Note: "按要求补上结尾钩子：" + requirement.Text,
 					Requirement: requirement.ID,
 				})
+			}
+			if requirement.RequireQuote && check.Status == model.CheckSatisfied {
+				id := requirement.AnswerChapterID
+				if id == "" {
+					id = input.ChapterIDs[0]
+				}
+				stored, err := e.authorityStore.GetDocument(ctx, operation.Target, model.DocumentRef{Kind: model.DocumentManuscript, ID: id}, operation.Snapshot.BaseRevision)
+				if err != nil {
+					return model.OperationOutcome{}, err
+				}
+				var chapter model.ManuscriptChapter
+				if err := json.Unmarshal(stored.Content, &chapter); err != nil {
+					return model.OperationOutcome{}, err
+				}
+				check.Quote, check.Note = chapter.Blocks[0].Text, "核对本次审阅的正文"
 			}
 			verdict.Checks = append(verdict.Checks, check)
 		}
@@ -1247,7 +1256,7 @@ func TestQuickWriteUnrelatedDirectiveKeepsWindowVerdictValid(t *testing.T) {
 			Chapters: 5, WorkerID: "quick-worker", LeaseDuration: time.Minute, CreatedAt: testTime(),
 		}
 		executor.onExecute = func(operation model.Operation) {
-			if operation.ID != runQuickID("run:"+projectID+":1", "plan", "extend", "3", "f5:s0:e0") {
+			if operation.ID != runQuickID("run:"+projectID+":1", "plan", "extend", "3", "f5") {
 				return
 			}
 			if _, err := api.Projects.AddDirective(ctx, projectdoc.AddDirectiveCommand{
@@ -1601,8 +1610,8 @@ func TestQuickWriteAILengthCompletesAtTheCommittedFinale(t *testing.T) {
 		t.Fatalf("finale requirement = %+v", finale)
 	}
 	project, err := api.Projects.Project(ctx, command.ProjectID, 0)
-	if err != nil || project.Compass == nil || project.Compass.Final != 5 {
-		t.Fatalf("compass = %+v, %v", project.Compass, err)
+	if err != nil || !model.Closed(project.Plan) || len(model.ChapterPlansInOrder(project.Plan)) != 5 {
+		t.Fatalf("closed plan = %+v, %v", project.Plan, err)
 	}
 	run, err := api.Runs.CreationRun(ctx, result.RunID)
 	if goal, decodeErr := model.DecodeNovelGoal(run.Goal); err != nil || decodeErr != nil || goal.TargetChapters != 0 {
@@ -1654,64 +1663,51 @@ func TestQuickWriteExtendHandsTheContinuationToAI(t *testing.T) {
 		t.Fatalf("continuation goals = %q", goals)
 	}
 	project, err := api.Projects.Project(ctx, command.ProjectID, 0)
-	if err != nil || project.Compass == nil || project.Compass.Final != 7 {
-		t.Fatalf("compass = %+v, %v", project.Compass, err)
+	if err != nil || !model.Closed(project.Plan) || len(model.ChapterPlansInOrder(project.Plan)) != 7 {
+		t.Fatalf("closed plan = %+v, %v", project.Plan, err)
 	}
 }
 
-// D96 篇幅护栏：AI 申请超过护栏的篇幅上限时 auto 档下也要等用户裁决，批准后继续，直到收官。
-func TestQuickWriteAIScaleRaiseWaitsForUserBeyondAutonomy(t *testing.T) {
+// waitForExtension 在 milestone 档下开写：开篇规划确认后写完前三章，开新故事弧的扩窗等用户
+// 裁决，返回这次扩窗的任务 ID。
+func waitForExtension(t *testing.T, api *testApp, command *novelapp.QuickWriteCommand) string {
+	t.Helper()
 	ctx := context.Background()
-	raiseTo := model.CompassAutonomyCeiling + 1
-	executor := &scriptedQuickExecutor{now: testTime(), finale: 5, horizon: 4, raiseTo: raiseTo}
-	api := newQuickTestApp(t, executor)
-	command := novelapp.QuickWriteCommand{
-		ProjectID: "raise-book", UserID: "user-1", Premise: "一个失忆的邮差替亡者送完最后一封信",
-		Chapters: 0, WorkerID: "quick-worker", LeaseDuration: time.Minute, CreatedAt: testTime(),
+	command.Approval = model.ApprovalMilestone
+	result, err := api.Novels.QuickWrite(ctx, *command)
+	develop := runQuickID(result.RunID, "plan", "f0")
+	if err != nil || result.WaitingOperationID != develop {
+		t.Fatalf("develop wait = %#v, %v", result, err)
 	}
-	result, err := api.Novels.QuickWrite(ctx, command)
-	if err != nil {
-		t.Fatalf("quick write: %v", err)
+	if _, err := api.Decisions.Approve(ctx, develop+"-proposal", command.UserID, command.CreatedAt.Add(time.Minute)); err != nil {
+		t.Fatalf("approve develop: %v", err)
 	}
-	raise := runQuickID(result.RunID, "plan", "extend", "3", "f0:s0:e0")
-	if result.RunState != model.RunWaitingUser || result.WaitingOperationID != raise || executor.calls != 6 {
-		t.Fatalf("result = %#v, executor calls = %d", result, executor.calls)
+	command.CreatedAt = command.CreatedAt.Add(2 * time.Minute)
+	result, err = api.Novels.QuickWrite(ctx, *command)
+	extend := runQuickID(result.RunID, "plan", "extend", "3", "f0")
+	if err != nil || result.WaitingOperationID != extend {
+		t.Fatalf("extension wait = %#v, %v", result, err)
 	}
-	if _, err := api.Decisions.Approve(ctx, raise+"-proposal", command.UserID, command.CreatedAt.Add(time.Hour)); err != nil {
-		t.Fatalf("approve raise: %v", err)
-	}
-	command.CreatedAt = command.CreatedAt.Add(2 * time.Hour)
-	if result, err = api.Novels.QuickWrite(ctx, command); err != nil {
-		t.Fatalf("resume after raise: %v", err)
-	}
-	// 第 4 章、审第 4 章、扩窗收官于 5、第 5 章、审第 5 章。
-	if result.RunState != model.RunCompleted || len(result.Chapters) != 5 || executor.calls != 11 {
-		t.Fatalf("final = %#v, executor calls = %d", result, executor.calls)
-	}
-	project, err := api.Projects.Project(ctx, command.ProjectID, 0)
-	if err != nil || project.Compass == nil || project.Compass.ScaleMax != raiseTo || project.Compass.Final != 5 {
-		t.Fatalf("compass = %+v, %v", project.Compass, err)
-	}
+	return extend
 }
 
 // D71：否决扩写方案的理由只作用于还没写的章节。已审窗口的要求作用域不变，续跑不重审
 // 已写章节；重新规划的任务带着这条理由。
 func TestRejectingExtensionPlanKeepsWrittenReviews(t *testing.T) {
 	ctx := context.Background()
-	executor := &scriptedQuickExecutor{now: testTime(), finale: 5, horizon: 4, raiseTo: model.CompassAutonomyCeiling + 1}
+	executor := &scriptedQuickExecutor{now: testTime(), arcs: true}
 	api := newQuickTestApp(t, executor)
 	command := novelapp.QuickWriteCommand{
 		ProjectID: "reject-plan-book", UserID: "user-1", Premise: "一个失忆的邮差替亡者送完最后一封信",
 		WorkerID: "quick-worker", LeaseDuration: time.Minute, CreatedAt: testTime(),
 	}
-	result, err := api.Novels.QuickWrite(ctx, command)
-	raise := runQuickID(result.RunID, "plan", "extend", "3", "f0:s0:e0")
-	if err != nil || result.WaitingOperationID != raise || len(executor.reviews) != 1 {
-		t.Fatalf("raise wait = %#v, reviews = %d, %v", result, len(executor.reviews), err)
+	extension := waitForExtension(t, api, &command)
+	if len(executor.reviews) != 1 {
+		t.Fatalf("reviews before the extension = %d", len(executor.reviews))
 	}
 	feedback := "下一段放慢，先把邮差的身世交代清楚"
-	if _, err := api.Decisions.Reject(ctx, decision.RejectCommand{ProposalID: raise + "-proposal", UserID: command.UserID, Reason: feedback, At: command.CreatedAt.Add(time.Hour)}); err != nil {
-		t.Fatalf("reject raise: %v", err)
+	if _, err := api.Decisions.Reject(ctx, decision.RejectCommand{ProposalID: extension + "-proposal", UserID: command.UserID, Reason: feedback, At: command.CreatedAt.Add(time.Hour)}); err != nil {
+		t.Fatalf("reject extension: %v", err)
 	}
 	project, err := api.Projects.Project(ctx, command.ProjectID, 0)
 	if err != nil || len(project.Directives) != 1 || project.Directives[0].Scope != "from_chapter:4" {
@@ -1720,10 +1716,11 @@ func TestRejectingExtensionPlanKeepsWrittenReviews(t *testing.T) {
 
 	calls := executor.calls
 	command.CreatedAt = command.CreatedAt.Add(2 * time.Hour)
-	if result, err = api.Novels.QuickWrite(ctx, command); err != nil {
+	result, err := api.Novels.QuickWrite(ctx, command)
+	if err != nil {
 		t.Fatalf("replan: %v", err)
 	}
-	// 重新规划再次上调上限而等待：其间只有这一次规划，第 1–3 章的审阅仍然有效。
+	// 重新规划再次开新故事弧而等待：其间只有这一次规划，第 1–3 章的审阅仍然有效。
 	if result.WaitingOperationID == "" || executor.calls != calls+1 || len(executor.reviews) != 1 {
 		t.Fatalf("replan = %#v, calls %d → %d, reviews = %d", result, calls, executor.calls, len(executor.reviews))
 	}
@@ -1733,21 +1730,21 @@ func TestRejectingExtensionPlanKeepsWrittenReviews(t *testing.T) {
 	}
 }
 
-// D63：等待 AI 上调上限时用户改为固定篇幅——罗盘的收官章数对齐到固定值（上下文只有一个
-// 篇幅口径），按新篇幅续写；被取代的旧规划稿不再作为等待稿件呈现。
-func TestQuickWriteFixingLengthSupersedesWaitingRaise(t *testing.T) {
-	// 暂停保留运行等待的任务（D64）：续跑时照样核对并作废被取代的上调。
+// D63：扩窗等用户裁决时用户改为固定篇幅——按新篇幅重新规划续写，写到固定章数的规划标出
+// 终章弧（D98）；被取代的旧规划稿不再作为等待稿件呈现。
+func TestQuickWriteFixingLengthSupersedesWaitingExtension(t *testing.T) {
+	// 暂停保留运行等待的任务（D64）：续跑时照样核对并作废被取代的扩窗。
 	for _, paused := range []bool{false, true} {
 		t.Run(map[bool]string{false: "waiting", true: "paused"}[paused], func(t *testing.T) {
-			testFixingLengthSupersedesWaitingRaise(t, paused)
+			testFixingLengthSupersedesWaitingExtension(t, paused)
 		})
 	}
 }
 
-func testFixingLengthSupersedesWaitingRaise(t *testing.T, paused bool) {
+func testFixingLengthSupersedesWaitingExtension(t *testing.T, paused bool) {
 	ctx := context.Background()
 	executor := &scriptedQuickExecutor{
-		now: testTime(), horizon: 4, raiseTo: model.CompassAutonomyCeiling + 1,
+		now: testTime(), arcs: true,
 		blockChapter: "chapter-chapter-plan-4", unmetDirective: "hook", unmetRemaining: 10,
 	}
 	api := newQuickTestApp(t, executor)
@@ -1755,14 +1752,10 @@ func testFixingLengthSupersedesWaitingRaise(t *testing.T, paused bool) {
 		ProjectID: "fix-book", UserID: "user-1", Premise: "一个失忆的邮差替亡者送完最后一封信",
 		Chapters: 0, WorkerID: "quick-worker", LeaseDuration: time.Minute, CreatedAt: testTime(),
 	}
-	result, err := api.Novels.QuickWrite(ctx, command)
-	raise := runQuickID("run:fix-book:1", "plan", "extend", "3", "f0:s0:e0")
-	if err != nil || result.WaitingOperationID != raise {
-		t.Fatalf("raise wait = %#v, %v", result, err)
-	}
+	extension := waitForExtension(t, api, &command)
 	if paused {
-		run, err := api.Runs.PauseCreationRun(ctx, result.RunID, command.CreatedAt.Add(time.Minute))
-		if err != nil || run.State != model.RunPaused || run.WaitingOperationID != raise {
+		run, err := api.Runs.PauseCreationRun(ctx, "run:fix-book:1", command.CreatedAt.Add(time.Minute))
+		if err != nil || run.State != model.RunPaused || run.WaitingOperationID != extension {
 			t.Fatalf("paused run = %+v, %v", run, err)
 		}
 	}
@@ -1773,35 +1766,34 @@ func testFixingLengthSupersedesWaitingRaise(t *testing.T, paused bool) {
 	}); err != nil {
 		t.Fatalf("directive: %v", err)
 	}
-	command.Chapters, command.CreatedAt = 5, command.CreatedAt.Add(time.Hour)
-	if result, err = api.Novels.QuickWrite(ctx, command); err != nil {
+	command.Chapters, command.Approval, command.CreatedAt = 5, model.ApprovalAuto, command.CreatedAt.Add(time.Hour)
+	result, err := api.Novels.QuickWrite(ctx, command)
+	if err != nil {
 		t.Fatalf("fix length: %v", err)
 	}
 	// 第 4 章一直没做到要求：2 次自动重写用尽后等用户（D94），这次等待不带稿件。
 	if result.RunState != model.RunWaitingUser || !strings.Contains(result.RunReason, "自动修订了 2 次仍没做到你的要求") {
 		t.Fatalf("budget wait = %#v", result)
 	}
-	// 被取代的上调转为 stale（D64）：不再作为等待稿件呈现，旧稿也不能再被批准入账。
-	if stale, err := api.store.GetOperation(ctx, raise); err != nil || stale.State != model.OperationStale {
-		t.Fatalf("superseded raise = %+v, %v", stale, err)
+	// 被取代的扩窗转为 stale（D64）：不再作为等待稿件呈现，旧稿也不能再被批准入账。
+	if stale, err := api.store.GetOperation(ctx, extension); err != nil || stale.State != model.OperationStale {
+		t.Fatalf("superseded extension = %+v, %v", stale, err)
 	}
 	if _, ok, err := api.Runs.WaitingProposal(ctx, result.RunID); err != nil || ok {
-		t.Fatalf("superseded raise must not surface as the waiting proposal: ok=%v err=%v", ok, err)
+		t.Fatalf("superseded extension must not surface as the waiting proposal: ok=%v err=%v", ok, err)
 	}
-	superseded, err := api.store.GetProposalByOperation(ctx, raise)
+	superseded, err := api.store.GetProposalByOperation(ctx, extension)
 	if err != nil {
-		t.Fatalf("raise proposal: %v", err)
+		t.Fatalf("extension proposal: %v", err)
 	}
 	if _, err := api.Decisions.Approve(ctx, superseded.ID, "user-1", command.CreatedAt.Add(time.Minute)); err == nil {
-		t.Fatal("a superseded raise must not be approved")
+		t.Fatal("a superseded extension must not be approved")
 	}
 	if rejected, err := api.Decisions.Reject(ctx, decision.RejectCommand{ProposalID: superseded.ID, UserID: "user-1", Reason: "不再需要", At: command.CreatedAt.Add(time.Minute)}); err != nil || rejected.ApprovalState != model.ApprovalRejected {
-		t.Fatalf("rejecting a superseded raise = %+v, %v", rejected, err)
+		t.Fatalf("rejecting a superseded extension = %+v, %v", rejected, err)
 	}
-	// 固定篇幅后篇幅只有用户一个口径（D70）：罗盘撤下 AI 的上限与收官，只留终局。
 	project, err := api.Projects.Project(ctx, command.ProjectID, 0)
-	if err != nil || project.Compass == nil || project.Compass.Final != 0 || project.Compass.ScaleMax != 0 ||
-		project.Compass.Ending == "" || len(project.Manuscript) != 5 {
-		t.Fatalf("fixed-length compass = %+v chapters=%d, %v", project.Compass, len(project.Manuscript), err)
+	if err != nil || !model.Closed(project.Plan) || len(model.ChapterPlansInOrder(project.Plan)) != 5 || len(project.Manuscript) != 5 {
+		t.Fatalf("fixed-length plan = %+v chapters=%d, %v", project.Plan, len(project.Manuscript), err)
 	}
 }

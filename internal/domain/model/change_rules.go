@@ -135,7 +135,48 @@ func (s story) validateStructure() error {
 			}
 		}
 	}
-	return s.validateThreadRefs()
+	if err := s.validateThreadRefs(); err != nil {
+		return err
+	}
+	return s.validatePlanShape()
+}
+
+// validatePlanShape 是蓝图的形状（D98）：蓝图只装已承诺的结构，每卷有故事弧、每个故事弧有章，
+// 还没展开的打算写在罗盘的走向里。终章弧是最后一个故事弧，全书末章在它里面。结局是否回答了
+// 长线由末章的审阅核验（收官要求），不在结构里。
+func (s story) validatePlanShape() error {
+	children := make(map[string]int, len(s.plans))
+	for _, node := range s.plans {
+		children[node.ParentID]++
+	}
+	plan := slices.Collect(maps.Values(s.plans))
+	for _, kind := range []PlanNodeKind{PlanVolume, PlanArc} {
+		for index, node := range PlanNodesInOrder(plan, kind) {
+			if children[node.ID] == 0 {
+				return fmt.Errorf("%s %d %q has nothing under it: the plan holds only what is laid out down to its chapters, intentions belong in the compass roadmap: %w",
+					kind, index+1, node.Title, ErrStructuralConflict)
+			}
+		}
+	}
+	arcs := PlanNodesInOrder(plan, PlanArc)
+	for index, arc := range arcs {
+		if arc.Finale && index != len(arcs)-1 {
+			return fmt.Errorf("arc %d %q is the finale but arc %d follows it; the finale is the last arc: %w", index+1, arc.Title, index+2, ErrStructuralConflict)
+		}
+	}
+	if len(arcs) == 0 || !arcs[len(arcs)-1].Finale {
+		return nil
+	}
+	finale, chapters := arcs[len(arcs)-1], ChapterPlansInOrder(plan)
+	if last := chapters[len(chapters)-1]; last.ParentID != finale.ID {
+		return fmt.Errorf("the book closes with arc %d %q, but its last chapter %d %q is outside it: %w", len(arcs), finale.Title, len(chapters), last.Title, ErrStructuralConflict)
+	}
+	return nil
+}
+
+// closed 报告蓝图已收官（D98）。
+func (s story) closed() bool {
+	return Closed(slices.Collect(maps.Values(s.plans)))
 }
 
 // validateThreadRefs：章节计划推进的长线都在罗盘里，长线的作答章都是章节计划（D91）。
@@ -159,24 +200,6 @@ func (s story) validateThreadRefs() error {
 		}
 	}
 	return nil
-}
-
-// unexpanded 是下面没有节点的卷与故事弧，按卷号与故事弧号描述。
-func (s story) unexpanded() []string {
-	parents := make(map[string]bool, len(s.plans))
-	for _, node := range s.plans {
-		parents[node.ParentID] = true
-	}
-	plan := slices.Collect(maps.Values(s.plans))
-	var empty []string
-	for _, kind := range []PlanNodeKind{PlanVolume, PlanArc} {
-		for index, node := range PlanNodesInOrder(plan, kind) {
-			if !parents[node.ID] {
-				empty = append(empty, fmt.Sprintf("%s %d", kind, index+1))
-			}
-		}
-	}
-	return empty
 }
 
 // writtenPlans 是已有正文的章节计划 ID。
@@ -421,10 +444,9 @@ func validateMachineAuthorship(base, projected story, proposal Proposal) error {
 }
 
 // validateTaskSubmission 是任务提交契约：提案只能完成它所属任务要求的事。
-//   - 篇幅只由规划任务改变（§6.3 D63）：非规划任务不得改罗盘、不得增删章节节点；固定
-//     篇幅时 AI 不得改罗盘。规划任务展开多少章由它决定（D67），边界只守进展与上界：
-//     至少追加一章（或以现有章数收官），固定篇幅不超过全书章数，AI 定篇幅时罗盘必填、
-//     收官后不超过收官章数、未收官时不超过篇幅上限（D96）。
+//   - 蓝图只由规划任务展开（§6.3 D98）：非规划任务不得改罗盘、不得增删章节节点。规划展开
+//     多少章由它决定（D67），边界只守进展：追加章节，或在故事到了终点时标出终章弧收官；
+//     固定篇幅时蓝图不超过用户的章数，写到它的那次规划收官。
 //   - 章节任务只写它的目标章节，正文满足任务携带要求的字数约束（S13）。
 //   - 事实核验任务只动 Canon，确认或删除全部待核验事实（D41）。
 func validateTaskSubmission(task Operation, base, projected story, patches []Patch) error {
@@ -464,63 +486,36 @@ func validateTaskSubmission(task Operation, base, projected story, patches []Pat
 		return validateCanonRevision(*input, projected, patches)
 	}
 	for id := range manuscriptPuts(patches) {
-		if err := checkWordCounts(taskDirectives(input), projected.chapters[id]); err != nil {
+		if err := checkWordCounts(TaskDirectives(input), projected.chapters[id]); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// validateBlueprint 是规划的提交契约（D98）：规划在末尾追加章节，或在故事到了终点时收官；
+// 篇幅交给 AI 时没有任何数字，用户固定篇幅时蓝图写到第几章由用户的数字决定。
 func validateBlueprint(input TaskInput, base, projected story, patches []Patch) error {
-	fixed, planning := planRequest(input)
-	existing, chapters, compass := countChapters(base.plans), countChapters(projected.plans), projected.compass
-	for _, patch := range patches {
-		switch {
-		case patch.Document.Kind == DocumentCompass && !planning:
+	fixed, planning := PlanRequest(input)
+	existing, chapters, closed := countChapters(base.plans), countChapters(projected.plans), projected.closed()
+	if !planning {
+		if slices.ContainsFunc(patches, func(patch Patch) bool { return patch.Document.Kind == DocumentCompass }) {
 			return fmt.Errorf("only planning tasks may change the compass: %w", ErrInvalid)
-		// 用户固定篇幅时罗盘只写终局（D70）：篇幅的数字属于用户。
-		case patch.Document.Kind == DocumentCompass && fixed > 0 && compass != nil && (compass.ScaleMax != 0 || compass.Final != 0):
-			return fmt.Errorf("the user fixed the length at %d chapters: the compass carries only the ending, omit scale_max and final: %w", fixed, ErrInvalid)
 		}
-	}
-	switch {
-	case !planning:
 		if chapters != existing {
 			return fmt.Errorf("only planning tasks may add or remove chapter nodes (%d → %d): %w", existing, chapters, ErrInvalid)
 		}
+		return nil
+	}
+	switch {
 	case chapters < existing:
 		return fmt.Errorf("planning may not remove chapter nodes (%d → %d): %w", existing, chapters, ErrInvalid)
-	case fixed > 0:
-		if chapters <= existing || chapters > fixed {
-			return fmt.Errorf("plan has %d chapter nodes: append at least one chapter after the %d planned, up to the fixed %d: %w", chapters, existing, fixed, ErrInvalid)
-		}
-	case compass == nil:
-		return fmt.Errorf("the blueprint requires a compass when the AI decides the length: %w", ErrInvalid)
-	case compass.Final > 0:
-		if compass.Final < existing {
-			return fmt.Errorf("compass final %d is below the %d planned chapters: %w", compass.Final, existing, ErrInvalid)
-		}
-		if chapters > compass.Final {
-			return fmt.Errorf("plan has %d chapter nodes, beyond the final chapter %d: %w", chapters, compass.Final, ErrInvalid)
-		}
-		if chapters == existing && chapters != compass.Final {
-			return noProgress(existing)
-		}
-	case max(chapters, existing+1) > compass.Limit():
-		return fmt.Errorf("an unfinished plan may reach %d chapters without the user: declare the final chapter count (not below the %d planned chapters), or set scale_max above %d for the user to approve if the story needs more: %w", compass.Limit(), existing, compass.Limit(), ErrInvalid)
-	case chapters <= existing:
-		return noProgress(existing)
-	}
-	// 写到最后一章的蓝图就是全书（D97）：下面没有节点的卷与故事弧再也写不到了。
-	final := fixed
-	if fixed == 0 && compass != nil {
-		final = compass.Final
-	}
-	if planning && final > 0 && chapters == final {
-		if empty := projected.unexpanded(); len(empty) > 0 {
-			return fmt.Errorf("the plan reaches the final chapter %d, so %s with nothing under them will never be written: remove them, or put the final chapters under them: %w",
-				final, strings.Join(empty, ", "), ErrInvalid)
-		}
+	case fixed > 0 && chapters > fixed:
+		return fmt.Errorf("plan has %d chapter nodes, beyond the %d the user fixed: %w", chapters, fixed, ErrInvalid)
+	case fixed > 0 && (chapters == fixed) != closed:
+		return fmt.Errorf("the user fixed the book at %d chapters: the plan that reaches chapter %d marks its last arc as the finale, and no earlier plan does: %w", fixed, fixed, ErrInvalid)
+	case chapters == existing && !closed:
+		return fmt.Errorf("plan adds no chapter: lay out the chapters of the next arc, or mark the finale arc if the story has reached its end: %w", ErrInvalid)
 	}
 	return nil
 }
@@ -529,7 +524,7 @@ func validateBlueprint(input TaskInput, base, projected story, patches []Patch) 
 // 了正文写的事，就随正文一起改本章的章题、章纲与转折（D87、D92）；其余任务照大纲写，不碰大纲。已写章
 // 推进的长线因此不变，长线停了几章才有据可查（D91）。
 func validatePlanEdits(input TaskInput, base, projected story, patches []Patch) error {
-	_, planning := planRequest(input)
+	_, planning := PlanRequest(input)
 	var own string
 	if rework, ok := input.(*ReworkChapterInput); ok {
 		own = rework.ChapterPlanID
@@ -546,7 +541,8 @@ func validatePlanEdits(input TaskInput, base, projected story, patches []Patch) 
 			return fmt.Errorf("planning may not edit chapter %q: it is written, and its outline describes the text: %w", id, ErrInvalid)
 		case planning:
 		case id != own || patch.Operation != PatchPut || after.Kind != before.Kind || after.ParentID != before.ParentID ||
-			after.Order != before.Order || !slices.Equal(after.Threads, before.Threads) || !slices.Equal(after.DependsOn, before.DependsOn):
+			after.Order != before.Order || after.Finale != before.Finale ||
+			!slices.Equal(after.Threads, before.Threads) || !slices.Equal(after.DependsOn, before.DependsOn):
 			return fmt.Errorf("only planning tasks edit the plan; a rework changes only the title, summary and turn of its own chapter: %w", ErrInvalid)
 		}
 	}
@@ -555,14 +551,14 @@ func validatePlanEdits(input TaskInput, base, projected story, patches []Patch) 
 
 func samePlan(left, right PlanNode) bool {
 	return left.ID == right.ID && left.Kind == right.Kind && left.ParentID == right.ParentID && left.Order == right.Order &&
-		left.Title == right.Title && left.Summary == right.Summary && left.Turn == right.Turn &&
+		left.Finale == right.Finale && left.Title == right.Title && left.Summary == right.Summary && left.Turn == right.Turn &&
 		slices.Equal(left.Threads, right.Threads) && slices.Equal(left.DependsOn, right.DependsOn)
 }
 
 // validateThreads：规划任务必须立起长线（D91），全书追问的问题是蓝图的一部分；已在写成的
 // 章作答的长线，答案就是那一章。
 func validateThreads(input TaskInput, base, projected story) error {
-	if _, planning := planRequest(input); !planning {
+	if _, planning := PlanRequest(input); !planning {
 		return nil
 	}
 	if projected.compass == nil || len(projected.compass.Threads) == 0 {
@@ -583,12 +579,8 @@ func validateThreads(input TaskInput, base, projected story) error {
 	return nil
 }
 
-func noProgress(existing int) error {
-	return fmt.Errorf("plan adds no chapter: append at least one chapter, or declare the final chapter count as the %d planned: %w", existing, ErrInvalid)
-}
-
-// planRequest 取规划任务的篇幅约束：fixed > 0 表示用户固定全书章数；非规划任务 planning=false。
-func planRequest(input TaskInput) (fixed int, planning bool) {
+// PlanRequest 取规划任务的篇幅约束：fixed > 0 表示用户固定全书章数；非规划任务 planning=false。
+func PlanRequest(input TaskInput) (fixed int, planning bool) {
 	switch input := input.(type) {
 	case *DevelopPlanInput:
 		return input.FixedChapters, true

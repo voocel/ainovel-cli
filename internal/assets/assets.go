@@ -6,14 +6,25 @@ import (
 	"io/fs"
 )
 
-//go:embed packs/official
+//go:embed packs
 var packs embed.FS
 
-// OfficialPack 是官方内置 Novel Pack 的根目录（D65），按普通 Pack 加载。
-func OfficialPack() fs.FS {
-	root, err := fs.Sub(packs, "packs/official")
+// Packs 以目录名作为内置包标识，清单在加载时校验。
+func Packs() map[string]fs.FS {
+	entries, err := packs.ReadDir("packs")
 	if err != nil {
-		panic(err) // 路径是编译期常量，失败只可能是代码写错
+		panic(err)
 	}
-	return root
+	result := make(map[string]fs.FS)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		root, err := fs.Sub(packs, "packs/"+entry.Name())
+		if err != nil {
+			panic(err)
+		}
+		result[entry.Name()] = root
+	}
+	return result
 }

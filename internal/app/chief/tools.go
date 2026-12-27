@@ -104,7 +104,7 @@ func (s *Session) tools() []tool {
 		define(toolPause, "暂停创作（用户要停下时）", empty, s.pauseTool),
 		define(toolResume, "继续创作", empty, s.resume),
 		define(toolChange, "按用户的意思改这本书：大纲（卷、故事弧、章的标题与梗概）、人物地点、设定、作品方向、锁定与审批方式。"+
-			"已有的按序号、名称、主体+谓词定位，给出的字段改成新的，没给的不变。能否直接生效由审批决定；"+
+			"已有的按序号、名称、主体+谓词定位，给出的字段改成新的，没给的不变；卷、故事弧、章的修改写进 edit_*，新增写进 add_*。能否直接生效由审批决定；"+
 			"改设定、人物地点时，还没写成正文的规划里点到它的——没写的章纲与卷、故事弧梗概，规划时定下的设定（不带章号的事实），作品前提——在同一次修改里一并改成新的样子，对不上会被退回；已写章的章题、章纲与事实随正文走，不在这里改。"+
 			"与已写章节有出入时等用户选怎么处理。还有一份等确认的修改时，新的替换它。正文不在这里改；等用户决定的稿件、规划方案还不在书里，要改它们用 reject_draft", string(prompt.ChangeSchema()), s.proposeChange),
 		define(toolHistory, "看这本书最近的修改：谁、何时、改了什么、能否撤销（编号给 revert_change），以及等用户确认的那份", empty, s.history),
@@ -135,6 +135,10 @@ func (s *Session) outline(ctx context.Context, _ none) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	compass, err := s.service.bench.Compass(ctx, project)
+	if err != nil {
+		return "", err
+	}
 	var chapters, entities []string
 	for _, node := range project.Plan {
 		if node.Kind == model.PlanChapter {
@@ -150,7 +154,7 @@ func (s *Session) outline(ctx context.Context, _ none) (string, error) {
 		Totals   narrative.Totals       `json:"totals"`
 		Outline  []narrative.VolumeView `json:"outline"`
 		Entities []narrative.EntityView `json:"entities"`
-	}{project.Intent, story.Compass(), story.Totals(), story.Outline(chapters), story.Entities(entities)})
+	}{project.Intent, compass, story.Totals(), story.Outline(chapters), story.Entities(entities)})
 }
 
 func (s *Session) read(ctx context.Context, query narrative.Query) (string, error) {

@@ -96,13 +96,13 @@ func TestRunNextRecoversCommittedProposalWithoutExecutingAgain(t *testing.T) {
 	}
 }
 
-// blueprintPatches 是固定一章的最小蓝图：带一条长线的罗盘，卷、弧与一章。
+// blueprintPatches 是固定一章的最小蓝图：带一条长线的罗盘，卷、终章弧与一章。
 func blueprintPatches() []model.Patch {
 	compass, _ := json.Marshal(model.Compass{Ending: "得道", Threads: []model.StoryThread{{ID: "t1", Name: "道", Question: "少年能否得道"}}})
 	patches := []model.Patch{{Document: model.DocumentRef{Kind: model.DocumentCompass, ID: model.SingletonDocumentID}, Operation: model.PatchPut, Content: compass}}
 	nodes := []model.PlanNode{
 		{ID: "vol-1", Kind: model.PlanVolume, Title: "第一卷", Summary: "凡人踏入修行"},
-		{ID: "arc-1", Kind: model.PlanArc, ParentID: "vol-1", Title: "入门", Summary: "拜入山门"},
+		{ID: "arc-1", Kind: model.PlanArc, ParentID: "vol-1", Title: "入门", Summary: "拜入山门", Finale: true},
 		{ID: "chapter-plan-1", Kind: model.PlanChapter, Turn: "转折", ParentID: "arc-1", Title: "山门", Summary: "少年叩响山门", Threads: []string{"t1"}},
 	}
 	for _, node := range nodes {

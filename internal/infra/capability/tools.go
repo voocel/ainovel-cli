@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/voocel/agentcore"
 	"github.com/voocel/ainovel-cli/internal/domain/model"
@@ -71,6 +72,7 @@ func (r *Runtime) storyLoader(operation model.Operation) func(context.Context) (
 // draftView 是写手读回的本章工作稿。工作稿照的作品版本早于本任务时（前任留下的稿，D87），
 // ChangedSince 按先后列出这之间书里每次修改的说明：草稿可能还照着改前的样子写。
 type draftView struct {
+	chapterProgress
 	Blocks       []model.ManuscriptBlock `json:"blocks"`
 	ChangedSince []string                `json:"changed_since,omitempty"`
 }
@@ -206,7 +208,11 @@ func (r *Runtime) executor(
 			if err != nil {
 				return nil, err
 			}
-			view := draftView{Blocks: draft.Chapter.Blocks}
+			input, err := model.DecodeTaskInput(operation.Kind, operation.Input)
+			if err != nil {
+				return nil, err
+			}
+			view := draftView{Blocks: draft.Chapter.Blocks, chapterProgress: progressOf(input, draft.Chapter)}
 			if draft.Revision < operation.Snapshot.BaseRevision {
 				if view.ChangedSince, err = r.changesBetween(ctx, operation.Target, draft.Revision, operation.Snapshot.BaseRevision); err != nil {
 					return nil, err
@@ -239,22 +245,34 @@ func (r *Runtime) executor(
 			if err != nil {
 				return nil, err
 			}
-			return json.Marshal(receiptOf(artifact))
+			return chapterReceipt(artifact, input, chapter)
 		}, nil
 	case prompt.ToolWorkspaceReplaceBlock:
 		return func(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
 			var args struct {
-				BlockID string `json:"block_id"`
-				Text    string `json:"text"`
+				BlockID  string  `json:"block_id"`
+				Original string  `json:"original,omitempty"`
+				Text     *string `json:"text"`
 			}
 			if err := decodeToolArgs(raw, &args); err != nil {
 				return nil, err
 			}
-			artifact, err := r.workspace.ReplaceChapterBlock(ctx, operation.ID, args.BlockID, args.Text, operation.Attempt, r.now())
+			if args.Text == nil {
+				return nil, fmt.Errorf("缺少要写入的 text: %w", model.ErrInvalid)
+			}
+			artifact, err := r.workspace.EditChapterBlock(ctx, operation.ID, args.BlockID, args.Original, *args.Text, operation.Attempt, r.now())
 			if err != nil {
 				return nil, err
 			}
-			return json.Marshal(receiptOf(artifact))
+			input, err := model.DecodeTaskInput(operation.Kind, operation.Input)
+			if err != nil {
+				return nil, err
+			}
+			var draft workspace.Draft
+			if err := json.Unmarshal(artifact.Content, &draft); err != nil {
+				return nil, err
+			}
+			return chapterReceipt(artifact, input, draft.Chapter)
 		}, nil
 	case prompt.ToolWorkspacePutCandidate:
 		return func(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
@@ -396,6 +414,13 @@ func (r *Runtime) executor(
 			if err := model.ValidateReviewVerdictForOperation(operation, verdict); err != nil {
 				return nil, err
 			}
+			base, err := story(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if err := base.VerifyQuotes(input, verdict.Checks); err != nil {
+				return nil, err
+			}
 			verdict, err = submitVerdict(verdict)
 			if err != nil {
 				return nil, err
@@ -437,7 +462,65 @@ func decodeToolArgs(raw json.RawMessage, target any) error {
 	return nil
 }
 
-// workspaceReceipt 是工作区写入的回执：提交只需要键与版本。
+type chapterProgress struct {
+	Words        int               `json:"words,omitempty"`
+	Min          int               `json:"min_words,omitempty"`
+	Max          int               `json:"max_words,omitempty"`
+	Adjust       string            `json:"adjust,omitempty"`
+	BlockWords   map[string]int    `json:"block_words,omitempty"`
+	ReplaceRange map[string][2]int `json:"replace_range,omitempty"`
+}
+
+func progressOf(input model.TaskInput, chapter model.ManuscriptChapter) chapterProgress {
+	p := chapterProgress{Words: chapter.Runes()}
+	for _, d := range model.TaskDirectives(input) {
+		low, high, _ := d.Constraints.Bounds()
+		p.Min = max(p.Min, low)
+		if high > 0 && (p.Max == 0 || high < p.Max) {
+			p.Max = high
+		}
+	}
+	switch {
+	case p.Max > 0 && p.Min > p.Max:
+		p.Adjust = "字数要求冲突，无法提交，请明确返回工具错误"
+	case p.Words < p.Min:
+		target := p.Min
+		if p.Max > 0 {
+			target += (p.Max - p.Min) / 2
+		}
+		p.Adjust = fmt.Sprintf("目标 %d 字，补约 %d 字。选一段扩写具体行动，用 workspace_replace_block 一次补足，合规再提交", target, target-p.Words)
+	case p.Max > 0 && p.Words > p.Max:
+		target := p.Max
+		if p.Min > 0 {
+			target = p.Min + (p.Max-p.Min)/2
+		}
+		p.Adjust = fmt.Sprintf("目标 %d 字，删约 %d 字。按 block_words 选冗余段落，用 workspace_replace_block 直接重写成短段或传空串删除整段。保留关键情节，避免逐字试删，合规再提交", target, p.Words-target)
+	}
+	if p.Adjust != "" || p.Max > 0 {
+		p.BlockWords = make(map[string]int, len(chapter.Blocks))
+		for _, b := range chapter.Blocks {
+			words := utf8.RuneCountInString(b.Text)
+			p.BlockWords[b.ID] = words
+			// 保持其他段落原样，反推这一整段替换后的可用字数。
+			other := p.Words - words
+			if p.Max > 0 && p.Max >= p.Min && other <= p.Max {
+				if p.ReplaceRange == nil {
+					p.ReplaceRange = make(map[string][2]int)
+				}
+				p.ReplaceRange[b.ID] = [2]int{max(0, p.Min-other), p.Max - other}
+			}
+		}
+	}
+	return p
+}
+
+func chapterReceipt(artifact model.WorkspaceArtifact, input model.TaskInput, chapter model.ManuscriptChapter) (json.RawMessage, error) {
+	return json.Marshal(struct {
+		workspaceReceipt
+		chapterProgress
+	}{receiptOf(artifact), progressOf(input, chapter)})
+}
+
 type workspaceReceipt struct {
 	Key     string `json:"key"`
 	Version int64  `json:"version"`

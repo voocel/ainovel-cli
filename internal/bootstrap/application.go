@@ -77,10 +77,11 @@ func New(s *store.Store, options Options) *App {
 	// 审阅是小说领域的证据契约，与扩展注入的契约一样静态装配（D64）。
 	contracts := append([]operation.VerdictContract{{Kind: model.OperationReviewRange, Validate: novel.ReviewEvidence(s)}}, options.Contracts...)
 	engine := operation.NewEngine(s, changes, contracts...)
-	official := resource.NewOfficial(s, changes, assets.OfficialPack())
+	official := resource.NewOfficial(s, changes, assets.Packs())
 	projects := project.New(s, changes, official)
 	analyzer, _ := options.Executors.LLM.(resource.PreferenceAnalyzer)
-	resources := resource.New(s, changes, projects, official, analyzer)
+	designer, _ := options.Executors.LLM.(resource.PackDesigner)
+	resources := resource.New(s, changes, projects, official, analyzer, designer)
 	prompts := profile.New(s, projects)
 	tasks := task.New(s, engine, options.Executors, prompts)
 	reviews := novel.NewReviews(s, changes, projects)

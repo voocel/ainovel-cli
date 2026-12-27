@@ -33,8 +33,8 @@ import (
 //	go run ./cmd/ainovel-cli --headless --db /tmp/live.db diag --project <日志里的作品>
 //
 // AINOVEL_LIVE_PROJECT 给出库里已有的书时接着跑它（长篇超时后续跑）；AINOVEL_LIVE_CHAPTERS 换长篇的章数（默认 40，0 交给 AI）；AINOVEL_LIVE_RAW 存下工具参数坏掉的原始响应。
-// AINOVEL_LIVE_MODEL、AINOVEL_LIVE_THINKING 只在这次验收里换默认连接上的模型与思考强度，不改配置
-// 文件（见 TestLiveModelTrial）。
+// AINOVEL_LIVE_PROVIDER、AINOVEL_LIVE_API、AINOVEL_LIVE_MODEL、AINOVEL_LIVE_THINKING 只在这次验收里换连接、接口、模型与思考强度，
+// 不改配置文件（见 TestLiveModelTrial）。
 const liveUserID = "live-user"
 
 // internalID 是文档编号的样子（c4、f43、e16、b1）：给用户看的文字里不该出现（D66）。
@@ -83,6 +83,17 @@ func openLive(t *testing.T) *liveUser {
 	config, err := appconfig.LoadConfig(dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if provider := os.Getenv("AINOVEL_LIVE_PROVIDER"); provider != "" {
+		config.Provider = provider
+	}
+	if api := os.Getenv("AINOVEL_LIVE_API"); api != "" {
+		provider, ok := config.Providers[config.Provider]
+		if !ok {
+			t.Fatalf("AINOVEL_LIVE_API：连接 %q 没有配置", config.Provider)
+		}
+		provider.API = api
+		config.Providers[config.Provider] = provider
 	}
 	if model := os.Getenv("AINOVEL_LIVE_MODEL"); model != "" {
 		config.Model = model
@@ -1078,8 +1089,8 @@ func (u *liveUser) book(chapters int, start workbench.WorkbenchSnapshot) []model
 		u.log("  %s：输入 %dK（%.0f%%）输出 %dK · $%.2f · 用时 %s", role, usage.Usage.Input/1000,
 			100*float64(usage.Usage.Input)/float64(total.Input), usage.Usage.Output/1000, usage.Usage.Cost, usage.Worked.Round(time.Second))
 	}
-	if compass := snap.Length.Compass; chapters == 0 && compass != nil {
-		u.log("篇幅交给 AI：上限 %d 章，承诺 %d 章收官", compass.Limit(), compass.Final)
+	if chapters == 0 && snap.Length.Closed {
+		u.log("篇幅交给 AI：全书 %d 章收官", snap.Length.Final)
 	}
 	if chapters > 0 && len(snap.Manuscript) != chapters {
 		u.t.Fatalf("写了 %d 章，要的是 %d 章", len(snap.Manuscript), chapters)

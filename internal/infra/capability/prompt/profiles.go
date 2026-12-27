@@ -66,8 +66,9 @@ const verdictSubmitSchema = `{
 				"properties": {
 					"id": {"type": "string", "description": "逐字取自任务输入的 requirements"},
 					"status": {"type": "string", "enum": ["satisfied", "violated", "pending"],
-						"description": "satisfied=本窗口正文已兑现；violated=被违反，审阅记录里必须有 blocking 发现用 requirement 链接它；pending=仅凭本窗口正文还无法判断（如尚未到期），settle 为 true 的项不得使用"},
-					"note": {"type": "string", "description": "判断依据"}
+						"description": "observation 项只可填 satisfied 或 pending。satisfied=本窗口正文已兑现；violated=被违反，审阅记录里必须有 blocking 发现用 requirement 链接它；pending=仅凭本窗口正文还无法判断（如尚未到期），settle 为 true 的项不得使用"},
+					"note": {"type": "string", "description": "说明判断依据，区分已经发生与推测、计划"},
+					"quote": {"type": "string", "description": "仅 require_quote 为 true 且判 satisfied 的项填写，其他项省略。逐字复制证明结论的单段连续正文短句。指定章的要求只引该章，不加外层引号、章号或省略号"}
 				},
 				"required": ["id", "status"],
 				"additionalProperties": false}}
@@ -97,7 +98,7 @@ var builtinCapabilities = []CapabilityDefinition{
 			PromptSlots: []Slot{SlotArchitectStoryDesign, SlotArchitectArcExpand},
 			Tools: []ToolSchema{
 				tool(ToolAuthorityRead, authorityReadDescription, StoryReadSchema),
-				tool(ToolWorkspacePutCandidate, "把结构化草案写入当前任务工作区", `{"type":"object","properties":{"key":{"type":"string"},"content":{"type":"object"}},"required":["key","content"],"additionalProperties":false}`),
+				tool(ToolWorkspacePutCandidate, "仅保存规划笔记，不会提交。规划完成后直接调用 proposal_submit，传完整方案及 reason。", `{"type":"object","properties":{"key":{"type":"string"},"content":{"type":"object"}},"required":["key","content"],"additionalProperties":false}`),
 				proposalTool(submission{redeclare: true, planning: true}),
 			},
 			StopCondition: "已提交合法的候选，或返回明确错误",
@@ -138,12 +139,12 @@ var builtinCapabilities = []CapabilityDefinition{
 			Tools: []ToolSchema{
 				tool(ToolAuthorityRead, authorityReadDescription, StoryReadSchema),
 				tool(ToolWorkspacePutReview, "把审阅记录写入当前任务工作区。findings 只记真正的问题；"+
-					"逐项核验结论（含「已满足」「待定」）走 verdict_submit 的 checks，不要写成 note 发现",
+					"先核对所有 requirements。每项违反都在此写一条 severity=blocking、requirement=对应 id 的发现。若发现遗漏，用同一个 key 重写完整 findings。已满足、待定只写在 verdict_submit 的 checks 里。",
 					`{"type":"object","properties":{"key":{"type":"string"},`+
 						`"findings":{"type":"array","items":`+reviewFindingSchema+`}},`+
 						`"required":["key","findings"],"additionalProperties":false}`),
 				tool(ToolVerdictSubmit, "提交审阅裁定：引用 workspace_put_review 写好的审阅记录。章节范围、发现与结论由宿主按任务和记录填入，记录里有 blocking 发现即未通过。"+
-					"每个 violated 的要求，都要在审阅记录里有一条 blocking 发现通过 requirement 链接到它", verdictSubmitSchema),
+					"checks 须覆盖所有 requirements，包括 observation。每个 violated 的要求都要先用 workspace_put_review 保存带对应 requirement 的 blocking 发现。", verdictSubmitSchema),
 			},
 			StopCondition: "已提交覆盖请求范围的结构化裁定（verdict_submit），或返回明确错误",
 		},
@@ -177,16 +178,16 @@ func BuiltinWorkerProfile(id string) (WorkerProfile, error) {
 func writerTools(can submission) []ToolSchema {
 	return []ToolSchema{
 		tool(ToolAuthorityRead, authorityReadDescription, StoryReadSchema),
-		tool(ToolWorkspaceRead, "读回本章工作稿的当前版本：段落编号与正文。任务开始时工作稿是空的，直接用 workspace_put_chapter 写入整章；接着上次的尝试做时任务里会说明。工作稿是照更早的作品写的（前任留下的稿）时，changed_since 列出这之后书里的修改，照现在的书核对着改", `{"type":"object","properties":{},"additionalProperties":false}`),
+		tool(ToolWorkspaceRead, "读取工作稿的段落编号、正文和字数。新章从空稿开始。改稿已备好原文，先读再用 workspace_replace_block 局部修改。replace_range 给出只改一段时该段替换后的全文字数区间，优先写到区间中间。续跑保留已存草稿，按 changed_since 核对其后发生的修改。", `{"type":"object","properties":{},"additionalProperties":false}`),
 		putChapterTool(),
-		tool(ToolWorkspaceReplaceBlock, "按段落编号修改本章工作稿的一个段落；改几段就调用几次，返回改后的版本", `{"type":"object","properties":{"block_id":{"type":"string"},"text":`+proseTextSchema+`},"required":["block_id","text"],"additionalProperties":false}`),
+		tool(ToolWorkspaceReplaceBlock, "按 block_id 替换整段，text 为空串表示删除该段。局部修改可给 original，此时只替换唯一匹配的原文。超长时从 replace_range 选一段，按该段区间 [最少字数,最多字数] 重新概括整段，保留关键信息。不要重复原文。", `{"type":"object","properties":{"block_id":{"type":"string"},"original":{"type":"string","minLength":1},"text":`+proseTextSchema+`},"required":["block_id","text"],"additionalProperties":false}`),
 		proposalTool(can),
 	}
 }
 
 // putChapterTool 只收正文：章的身份（哪一章、署名）由宿主按任务确定，标题在章节计划上。
 func putChapterTool() ToolSchema {
-	return tool(ToolWorkspacePutChapter, "写入本章工作稿：整篇覆盖", mustSchema(map[string]any{
+	return tool(ToolWorkspacePutChapter, "写入本章工作稿，整篇覆盖。每个自然段单列一个 block，用不同 id，禁止整章塞进一个 block。回执 words 是实测正文字数，按 adjust 用 workspace_replace_block 增删段落再提交。", mustSchema(map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"chapter": map[string]any{"type": "object", "properties": map[string]any{
@@ -237,36 +238,81 @@ func entitiesSchema(description string) map[string]any {
 		}, "required": []string{"name", "kind"}, "additionalProperties": false}}
 }
 
-func planEditSchema(number, parent, parentDescription string) map[string]any {
+// planLevel 是卷弧章的一层：提交字段名后缀、序号字段与上级。
+type planLevel struct{ field, number, parent, parentName string }
+
+var planLevels = []planLevel{{"volumes", "volume", "", ""}, {"arcs", "arc", "volume", "卷"}, {"chapters", "chapter", "arc", "故事弧"}}
+
+// planSchemas 给出卷弧章的新增与修改两组条目（D99）：新增的内容字段全部必填，修改的只要
+// 序号、其余省略即保持原值。契约写在 Schema 里，模型照着填就不会漏。
+func planSchemas(properties map[string]any) {
+	for _, level := range planLevels {
+		properties["add_"+level.field] = planItems(level, true)
+		properties["edit_"+level.field] = planItems(level, false)
+	}
+}
+
+func planItems(level planLevel, add bool) map[string]any {
+	text := func(description string) map[string]any {
+		schema := map[string]any{"type": "string"}
+		if add {
+			schema["minLength"] = 1
+		}
+		if description != "" {
+			schema["description"] = description
+		}
+		return schema
+	}
 	properties := map[string]any{
-		number:    map[string]any{"type": "integer", "minimum": 1},
-		"title":   map[string]any{"type": "string"},
-		"summary": map[string]any{"type": "string"},
+		level.number: map[string]any{"type": "integer", "minimum": 1},
+		"title":      text(""),
+		"summary":    text(""),
 	}
-	if parent != "" {
-		properties[parent] = map[string]any{"type": "integer", "minimum": 1, "description": parentDescription}
+	required := []string{level.number}
+	if add {
+		required = append(required, "title", "summary")
 	}
-	if number == "chapter" {
-		properties["turn"] = map[string]any{"type": "string", "description": turnDescription + "；新增的章必填"}
+	if level.parent != "" {
+		description := "所属" + level.parentName + "序号"
+		if !add {
+			description = "给出即移到这个" + level.parentName + "下"
+		}
+		properties[level.parent] = map[string]any{"type": "integer", "minimum": 1, "description": description}
+		if add {
+			required = append(required, level.parent)
+		}
+	}
+	switch level.number {
+	case "chapter":
+		properties["turn"] = text(turnDescription)
 		properties["threads"] = map[string]any{"type": "array", "items": map[string]any{"type": "string"},
-			"description": "本章推进的长线（罗盘里长线的 name）：可以没有；给出即整体替换，省略保持原样"}
-	} else {
-		properties["remove"] = map[string]any{"type": "boolean", "description": "删去它：下面还没有节点才能删，用于故事提前到了终点、写不到它了"}
+			"description": "本章推进的长线（罗盘里长线的 name）：可以没有；修改时给出即整体替换，省略保持原样"}
+		if add {
+			required = append(required, "turn")
+		}
+	case "arc":
+		finale := "标为终章弧：故事在这一弧结束，全书到此收官。只在故事真的到了终点时给出；它必须是最后一个故事弧，全书末章在它里面，还没作答的长线在它里面定下作答章"
+		if !add {
+			finale += "。给 false 撤掉终章标记，书要往后续写时用；省略保持原样"
+		}
+		properties["finale"] = map[string]any{"type": "boolean", "description": finale}
 	}
-	return map[string]any{"type": "array", "items": map[string]any{
-		"type": "object", "properties": properties, "required": []string{number}, "additionalProperties": false,
+	description := "修改已有的：按序号定位，只给要改的字段"
+	if add {
+		description = "新增：紧接现有总数连续编号，只能追加在末尾"
+	}
+	return map[string]any{"type": "array", "description": description, "items": map[string]any{
+		"type": "object", "properties": properties, "required": required, "additionalProperties": false,
 	}}
 }
 
 // turnDescription 是章的转折（D92）：每章一个硬进展，写手照它写成场景，审阅照它核对。
 const turnDescription = "本章的转折：读完这一章，读者在它推进的长线上多知道了哪件具体的事，或局面变成了什么；写成一件会发生的事，不写气氛与感悟"
 
-const compassSchema = `{"type":"object","description":"故事罗盘的终局与篇幅（长线另在 threads 里编辑），只有规划任务可写。ending 是终局方向：故事最终要回答的问题或抵达的状态，` +
-	`首次规划必须给出，之后只在有变化时提交，给出时 ending 与 final 一起替换。final 是收官承诺（全书章数，未收官时省略）：故事到了收束点才声明，` +
-	`给出后蓝图不超过第 final 章，可分次规划到它。任务有 fixed_chapters 时篇幅由用户固定，final 与 scale_max 都不写。` +
-	`scale_max 是篇幅上限，平时不写：未收官的蓝图触及上限时提交会被退回并说明上限，故事确实需要更长才给出更高的上限，需用户同意；省略保持原样",` +
-	`"properties":{"scale_max":{"type":"integer","minimum":1},"ending":{"type":"string"},"final":{"type":"integer","minimum":1}},` +
-	`"required":["ending"],"additionalProperties":false}`
+const compassSchema = `{"type":"object","description":"故事罗盘：故事要去哪里（长线另在 threads 里编辑），只有规划任务可写。给出的字段替换原值，省略的保持原样",` +
+	`"properties":{"ending":{"type":"string","description":"终局方向：故事最终要回答的问题或抵达的状态。首次规划必须给出，之后有变化才给"},` +
+	`"roadmap":{"type":"array","items":{"type":"string"},"description":"已规划内容之后的走向，按先后排列：接下来的故事弧、后面的大阶段，各写明处境与冲突。它是方向不是结构，写到时按已发生的故事修订；给出即整体替换，展开成蓝图的部分要从这里去掉"}},` +
+	`"additionalProperties":false}`
 
 // threadsSchema 是长线编辑（D91）：按 name 定位，已有的可改问题、写上作答章，新的要给问题。
 func threadsSchema() map[string]any {
@@ -289,7 +335,8 @@ type submission struct{ prose, redeclare, planning, outline bool }
 // 用户的原话，AI 不写（D70）。
 func proposalTool(can submission) ToolSchema {
 	required := []string{"reason"}
-	facts := map[string]any{"type": "array", "items": factSchema(),
+	item := factSchema()
+	facts := map[string]any{"type": "array", "items": item,
 		"description": "只写本次新确立或改变的事实；其他章节的既有事实原样保留，不要重复提交"}
 	properties := map[string]any{
 		"reason":   map[string]any{"type": "string"},
@@ -299,19 +346,23 @@ func proposalTool(can submission) ToolSchema {
 	description := `把结果提交为候选，不直接修改作品。实体按名称、事实按主体+谓词定位：state/rule/foreshadow 的同一主体同一谓词就是同一事实，` +
 		`再次提交即更新；事件与关系按来源章区分，同一章里同一主体的同一谓词只记一条。`
 	if can.prose {
-		description += `正文由宿主取本章工作稿的当前版本装配。` +
-			`例：{"reason":"完成本章","facts":[{"subject":"<实体名>","predicate":"event.oath","value":"在山门前立誓入宗"}]}。`
+		description += `正文由宿主取本章工作稿的当前版本装配。`
+	}
+	if can.prose || can.redeclare {
+		description += `写章或核验正文时，用 event.chapter_outcome 记下改变后续选择的结果。关键人物的认知变化用 event.knowledge_ 加话题短名（如 event.knowledge_key），同一人物同一话题沿用原谓词。以人物为主体，value 交代消息来源、内容和确信程度，包括误信、怀疑或推翻。只记正文有据的变化。`
 	}
 	if can.prose && !can.redeclare {
 		facts["minItems"] = 1
 		required = append(required, "facts")
 	}
 	if can.redeclare {
-		properties["confirm_facts"] = map[string]any{"type": "array", "items": factRefSchema(),
-			"description": "重申报时原样保留的既有事实，宿主复制原值"}
-		properties["remove_facts"] = map[string]any{"type": "array", "items": factRefSchema(),
-			"description": "不再成立的既有事实；想撤销对某状态的改动就把值改回原值，不要删除整个事实"}
-		description += `重申报所改章节的全部既有事实：不变的列进 confirm_facts，要改的在 facts 里提交新值，不再成立的列进 remove_facts；其他章节的事实不要动。`
+		item["properties"].(map[string]any)["action"] = map[string]any{
+			"type": "string", "enum": []string{"set", "keep", "remove"},
+			"description": "新增或更新选 set 并填写 value。原样保留选 keep，删除选 remove，后二者只给 action、subject、predicate。",
+		}
+		item["required"] = []string{"subject", "predicate", "action"}
+		facts["description"] = "按 chapter_facts 或 pending_facts 逐条选一种操作，同一主体和谓词只能出现一次。来源章由宿主填入，省略 chapter。不要带入前文同名事实。"
+		description += `重申报所改章节的全部既有事实。effective_chapter 只表示生效时间。`
 	}
 	if can.outline {
 		properties["outline"] = map[string]any{"type": "object",
@@ -326,14 +377,12 @@ func proposalTool(can submission) ToolSchema {
 	if can.planning {
 		properties["compass"] = json.RawMessage(compassSchema)
 		properties["threads"] = threadsSchema()
-		properties["volumes"] = planEditSchema("volume", "", "")
-		properties["arcs"] = planEditSchema("arc", "volume", "所属卷序号，新增时必填")
-		chapters := planEditSchema("chapter", "arc", "所属故事弧序号，新增时必填")
-		chapters["description"] = "章节大纲。只有规划任务能新增章节，追加多少章由你按故事走向决定：至少一章，除非以现有章数声明收官；篇幅上界见 fixed_chapters 与 compass"
-		properties["chapters"] = chapters
-		description += `卷（volumes）、故事弧（arcs）、章（chapters）按序号编辑：已有序号是修改，省略的字段保持原值；` +
-			`新增的紧接 story_context.totals 的现有总数连续编号，并给出 title、summary、上级序号，章还要给 turn；只能在末尾追加，不能插入；章不能删，还没有下级节点的卷与故事弧可以 remove；已写的章不改。` +
-			`长线（threads）至少一条，章节用 threads 引用它们；story_context.compass 里每条长线带着最近推进它的已写章（advanced）、此后停了几章（quiet）与下一次的安排（next）。`
+		planSchemas(properties)
+		properties["add_chapters"].(map[string]any)["description"] = "新增的章：紧接现有总数连续编号。追加多少章由你按故事走向决定：至少一章，除非这次把已有的最后一个故事弧标为终章弧；任务有 fixed_chapters 时不超过它"
+		description += `卷、故事弧、章的新增写进 add_volumes / add_arcs / add_chapters，紧接 story_context.totals 的现有总数连续编号，只能在末尾追加；` +
+			`修改还没写的写进 edit_volumes / edit_arcs / edit_chapters，按已有序号定位；章不能删，已写的章不改。` +
+			`蓝图只放展开到章的结构：新开的卷要有故事弧，新开的故事弧要有章，还没展开的打算写进 compass.roadmap。` +
+			`长线（threads）至少一条，章节用 threads 引用它们。story_context.compass 里 planned 是已写章里最近一次安排，advanced 是审阅确认的最近进展，quiet 是此后未确认进展的章数，next 是下次安排。answer 是预定作答章，answered 才表示已确认作答。若安排未兑现，结合正文调整后续走向。`
 	}
 	return tool(ToolProposalSubmit, description, mustSchema(map[string]any{
 		"type": "object", "properties": properties, "required": required, "additionalProperties": false,

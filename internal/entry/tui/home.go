@@ -36,6 +36,7 @@ const (
 	focusLength
 	focusApproval
 	focusSettings
+	focusPacks
 	focusStart
 	focusLibrary
 	focusSearch
@@ -44,6 +45,7 @@ const (
 )
 
 type homeState struct {
+	packs   []domainmodel.ProjectPackRef
 	premise textarea.Model
 	// fixed 为 true 时篇幅固定为 chapters 章（0 表示还没填），否则交给 AI（D63）。
 	fixed    bool
@@ -377,7 +379,7 @@ func (m model) handleHomePaste(paste tea.PasteMsg) (tea.Model, tea.Cmd) {
 
 // focusRing 是 Tab 遍历的控件；作品库没有可选作品时跳过它，一部作品都没有时也不搜索。
 func (m model) focusRing() []int {
-	ring := []int{focusPremise, focusLength, focusApproval, focusSettings}
+	ring := []int{focusPremise, focusLength, focusApproval, focusSettings, focusPacks}
 	if len(m.libraryIndices()) > 0 {
 		ring = append(ring, focusLibrary)
 	}
@@ -410,6 +412,8 @@ func (m model) activate(focus int) (tea.Model, tea.Cmd) {
 		return m, nil
 	case focusSearch:
 		return m.beginLibrarySearch()
+	case focusPacks:
+		return m.openPacks()
 	case focusSettings:
 		home.mode, home.err = homeSettings, ""
 		return m, home.settings[home.settingStep].Focus()
@@ -512,7 +516,7 @@ func (m model) createProject() (tea.Model, tea.Cmd) {
 		chapters = home.chapters
 	}
 	projectID := projectdoc.NewID("book", time.Now())
-	params := chief.WriteParams{Premise: premise, Chapters: chapters, Approval: home.approval, Intent: home.intent(premise)}
+	params := chief.WriteParams{Packs: home.packs, Premise: premise, Chapters: chapters, Approval: home.approval, Intent: home.intent(premise)}
 	watch := m.openBench(projectID)
 	return m, tea.Batch(m.write(params), watch)
 }

@@ -2,55 +2,115 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 )
 
-// schemaVersion 是当前唯一支持的库结构版本。v1 没有历史数据，结构演进直接改
-// schema 并升版本号；不保留迁移阶梯，版本不符即拒绝打开。存储的 JSON 载荷格式变化同样
-// 升版本（v8：执行记录拆成尝试摘要与对话记录，D72；v9：主编对话，D74；v10：章节标题只在
-// 计划节点、提案带来源，D77；v11：罗盘与章节计划带长线、章节计划必有转折，D91/D92）。
-const schemaVersion = 11
+// schemaVersion 是当前的库结构版本。表结构或存储的 JSON 载荷每变一次升一版（v8：执行记录
+// 拆成尝试摘要与对话记录，D72；v9：主编对话，D74；v10：章节标题只在计划节点、提案带来源，
+// D77；v11：罗盘与章节计划带长线、章节计划必有转折，D91/D92；v12：篇幅由蓝图收官推出，
+// 罗盘只装方向，蓝图只装展开到章的结构，D98）。
+const schemaVersion = 12
+
+// frozenSchemaVersion 是定版冻结的基线（D93）：从它起每一版都附迁移，打开旧库时逐版升上来。
+const frozenSchemaVersion = 11
+
+// migrations[v] 把 v 版的库升到 v+1 版，在一个事务里执行。
+var migrations = map[int]func(context.Context, *sql.Tx) error{
+	11: migrateV11,
+}
 
 // unsupportedSchema 说明库结构版本不符以及怎样处理：比程序新的库是新版程序写的，升级程序
-// 即可打开，不能让用户把好好的书改名弃掉；旧库 v1 不迁移（D38），改名保留备查，程序在原
-// 位置新建空库。
+// 即可打开；定版之前的库不迁移（D38），改名保留备查，程序在原位置新建空库；定版之后的旧库
+// 由程序正常打开时自动升级，只读打开（诊断）不升级。
 func unsupportedSchema(path string, version int) error {
-	if version > schemaVersion {
+	switch {
+	case version > schemaVersion:
 		return fmt.Errorf("作品库 %s 的结构版本是 %d，由更新版本的程序写入，当前程序只支持 %d。请升级程序后再打开",
 			path, version, schemaVersion)
+	case version >= frozenSchemaVersion:
+		return fmt.Errorf("作品库 %s 的结构版本是 %d，当前程序需要 %d：正常启动一次程序即自动升级（升级前备份为 %s）",
+			path, version, schemaVersion, backupPath(path, version))
 	}
-	return fmt.Errorf("作品库 %s 的结构版本是 %d，当前程序需要 %d，v1 不迁移旧库。"+
+	return fmt.Errorf("作品库 %s 的结构版本是 %d，当前程序需要 %d，定版之前的库不迁移。"+
 		"把它连同同名的 -wal、-shm 文件与 .artifacts 目录（如有）改名备份，再重新启动即可新建空库",
 		path, version, schemaVersion)
 }
 
 func (s *Store) ensureSchema(ctx context.Context, path string) error {
+	var current int
+	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
+		return fmt.Errorf("read schema version: %w", err)
+	}
+	switch {
+	case current == schemaVersion:
+		return nil
+	case current == 0:
+		return s.inTx(ctx, 0, func(tx *sql.Tx) error {
+			for _, statement := range schema {
+				if _, err := tx.ExecContext(ctx, statement); err != nil {
+					return fmt.Errorf("apply schema: %w", err)
+				}
+			}
+			return nil
+		})
+	case current >= frozenSchemaVersion && current < schemaVersion:
+		return s.migrate(ctx, path, current)
+	default:
+		return unsupportedSchema(path, current)
+	}
+}
+
+// migrate 把定版之后的旧库升到当前版本（D93）：先 VACUUM INTO 备份一份（已有同名备份就沿用，
+// 不自动删除），再在一个事务里逐版升级；失败时原库不变。
+func (s *Store) migrate(ctx context.Context, path string, from int) error {
+	backup := backupPath(path, from)
+	if _, err := os.Stat(backup); errors.Is(err, fs.ErrNotExist) {
+		if _, err := s.db.ExecContext(ctx, "VACUUM INTO ?", backup); err != nil {
+			return fmt.Errorf("back up database before migrating: %w", err)
+		}
+	} else if err != nil {
+		return fmt.Errorf("check database backup: %w", err)
+	}
+	return s.inTx(ctx, from, func(tx *sql.Tx) error {
+		for version := from; version < schemaVersion; version++ {
+			if err := migrations[version](ctx, tx); err != nil {
+				return fmt.Errorf("migrate schema v%d to v%d: %w", version, version+1, err)
+			}
+		}
+		_, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion))
+		return err
+	})
+}
+
+// inTx 在写事务里执行一次结构变更：事务开始即取写锁，版本已被别的进程改过就什么也不做。
+func (s *Store) inTx(ctx context.Context, expected int, apply func(*sql.Tx) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin schema setup: %w", err)
 	}
 	defer tx.Rollback()
-
 	var current int
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
-	switch current {
-	case schemaVersion:
+	if current != expected {
 		return nil
-	case 0:
-		for _, statement := range schema {
-			if _, err := tx.ExecContext(ctx, statement); err != nil {
-				return fmt.Errorf("apply schema: %w", err)
-			}
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("commit schema setup: %w", err)
-		}
-		return nil
-	default:
-		return unsupportedSchema(path, current)
 	}
+	if err := apply(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit schema setup: %w", err)
+	}
+	return nil
+}
+
+func backupPath(path string, version int) string {
+	return fmt.Sprintf("%s.v%d.bak", path, version)
 }
 
 var schema = []string{

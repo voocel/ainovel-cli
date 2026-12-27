@@ -2,6 +2,7 @@ package pack
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,10 @@ func TestLoadDirectoryResolvesJSONCManifestAndAssets(t *testing.T) {
 		"version": "1.0.0",
 		"name": "仙侠创作包",
 		"prompts": {"writer.chapter_draft": "prompts/chapter.md"},
+		"replace": ["writer.chapter_draft"],
+		"scopes": {"templates/chapter.md": ["writer.chapter_draft"]},
+		"context": {"prioritize": ["event.clue", "relationships"]},
+		"review": {"focus": ["核对线索"]},
 		"rules": ["rules/pacing.md"],
 		"references": ["references/world.md"],
 		"templates": ["templates/chapter.md"],
@@ -59,7 +64,7 @@ func TestLoadDirectoryResolvesJSONCManifestAndAssets(t *testing.T) {
 		t.Fatalf("eval result = %#v, %v", result, err)
 	}
 	failed, err := RunEvals(loaded.Manifest, "总而言之")
-	if err != nil || failed.Passed {
+	if err != nil || !failed.Evaluated || failed.Passed {
 		t.Fatalf("failed eval result = %#v, %v", failed, err)
 	}
 	archivePath := filepath.Join(t.TempDir(), "xianxia.novelpack")
@@ -84,6 +89,47 @@ func TestLoadDirectoryResolvesJSONCManifestAndAssets(t *testing.T) {
 	downloaded, err := LoadURL(context.Background(), server.URL+"/xianxia.novelpack", "")
 	if err != nil || downloaded.Digest != loaded.Digest {
 		t.Fatalf("downloaded archive = %#v, %v", downloaded, err)
+	}
+}
+
+func TestArchiveKeepsEvalsLocal(t *testing.T) {
+	const checks = `{"id":"local","checks":[{"id":"rain","type":"contains","text":"雨"}]}`
+	m := model.PackManifest{ID: "rain", Name: "雨夜", Version: "1", Evals: []string{"check.jsonc"}, EvalData: map[string]string{"check.jsonc": checks}}
+	reject := func() {
+		t.Helper()
+		payload, err := json.Marshal(archive{Format: ArchiveFormat, Manifest: m})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := decodeArchive(payload, "rain.novelpack"); !errors.Is(err, model.ErrInvalid) {
+			t.Errorf("expected conflicting archive to fail: %v", err)
+		}
+	}
+	m.PromptOverlays = map[string]string{"writer.chapter_draft": checks}
+	reject()
+	m.PromptOverlays = nil
+	m.References = []string{"./check.jsonc"}
+	m.ReferenceData = map[string]string{"./check.jsonc": "示例资料"}
+	reject()
+}
+
+func TestEvalTextAndEmptySuite(t *testing.T) {
+	empty, err := RunEvals(model.PackManifest{}, "雨")
+	if err != nil || empty.Evaluated || empty.Passed || len(empty.Suites) != 0 {
+		t.Fatalf("empty: %+v, %v", empty, err)
+	}
+	m := model.PackManifest{EvalData: map[string]string{"rules.jsonc": `{"id":"format","checks":[
+		{"id":"line","type":"matches","text":"(?m)^雨$"},
+		{"id":"length","type":"min_runes","min":4}
+	]}`}}
+	for _, text := range []string{"雨\n雪", "\ufeff雨\r\n雪", "雨\r雪"} {
+		r, err := RunEvals(m, text)
+		if err != nil || !r.Evaluated || !r.Suites[0].Checks[0].Passed || r.Suites[0].Checks[1].Passed {
+			t.Fatalf("%q: %+v, %v", text, r, err)
+		}
+	}
+	if _, err := RunEvals(m, "\xff"); !errors.Is(err, model.ErrInvalid) {
+		t.Fatalf("bad encoding: %v", err)
 	}
 }
 

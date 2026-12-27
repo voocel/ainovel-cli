@@ -37,7 +37,7 @@ func TestQuickWriteNarratesEveryStepToTheActivityFeed(t *testing.T) {
 		lines = append(lines, string(event.Tone)+" "+event.Text)
 	}
 	want := []string{
-		"step 规划故事蓝图", "done 故事蓝图已生效",
+		"step 规划开篇", "done 故事蓝图已生效",
 		"step 写第 1 章《", "done 第 1 章《", "step 写第 2 章《", "done 第 2 章《", "step 写第 3 章《", "done 第 3 章《",
 		"step 审阅第 1–3 章：先审后写", "done 第 1–3 章审阅完成：通过",
 	}

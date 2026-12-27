@@ -1,0 +1,23 @@
+{
+  "id": "official-mystery",
+  "version": "1",
+  "name": "悬疑推理",
+  "category": "题材",
+  "description": "组织线索、误读和证词，核对人物知情范围。",
+  "prompts": {
+    "architect.story_design": "story_design.md",
+    "writer.chapter_draft": "chapter_draft.md"
+  },
+  "context": {
+    "prioritize": [
+      "event.clue",
+      "character_knowledge",
+      "foreshadowing"
+    ]
+  },
+  "review": {
+    "focus": [
+      "揭晓前，读者能在何处看到支撑推理的证据？证人当时有条件知道吗？"
+    ]
+  }
+}

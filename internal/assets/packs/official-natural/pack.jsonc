@@ -1,0 +1,17 @@
+{
+  "id": "official-natural",
+  "version": "1",
+  "name": "自然表达与去 AI 味",
+  "category": "品质",
+  "description": "检查重复句式、空泛总结与过度解释。",
+  "prompts": {
+    "writer.chapter_draft": "chapter_draft.md",
+    "writer.rewrite": "rewrite.md",
+    "editor.style_review": "style_review.md"
+  },
+  "review": {
+    "focus": [
+      "哪处情绪或道理已经通过行动传达，随后又被解释了一遍？"
+    ]
+  }
+}

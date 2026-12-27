@@ -14,6 +14,7 @@ import (
 // 沿用；Extend 是完本后续写。Intent 非空时先以它建书（向导完善设定），Premise 与 Approval
 // 随建书给出。
 type WriteParams struct {
+	Packs    []model.ProjectPackRef
 	Chapters int
 	Extend   bool
 	Premise  string
@@ -120,14 +121,22 @@ func (s *Session) stop() {
 }
 
 func (s *Service) write(ctx context.Context, projectID, userID string, params WriteParams) (novel.QuickWriteResult, error) {
-	if params.Intent != nil {
+	if params.Intent != nil || params.Packs != nil {
+		intent := model.Intent{Premise: params.Premise}
+		if params.Intent != nil {
+			intent = *params.Intent
+		}
+		draft, err := novel.InitialDraft(intent, params.Packs, params.Approval)
+		if err != nil {
+			return novel.QuickWriteResult{}, err
+		}
 		if _, err := s.projects.CreateProject(ctx, projectdoc.CreateProjectCommand{
 			ProjectID: projectID, ChangeID: projectID + ":create", UserID: userID, Reason: "完善设定后创建作品",
-			Draft: projectdoc.ProjectDraft{Intent: *params.Intent, Approval: params.Approval}, CreatedAt: time.Now().UTC(),
+			Draft: draft, CreatedAt: time.Now().UTC(),
 		}); err != nil {
 			return novel.QuickWriteResult{}, err
 		}
-		params.Premise = params.Intent.Premise
+		params.Premise = intent.Premise
 	}
 	command, err := s.command(ctx, projectID, userID, params)
 	if err != nil {

@@ -10,13 +10,12 @@ import (
 	"github.com/voocel/ainovel-cli/internal/domain/model"
 )
 
-func TestCompileIsDeterministicAcrossInputCollectionOrder(t *testing.T) {
+func TestCompileIsDeterministicAcrossUnorderedInputs(t *testing.T) {
 	request := testCompileRequest(t)
 	first, err := Compile(request)
 	if err != nil {
 		t.Fatalf("compile first: %v", err)
 	}
-	slices.Reverse(request.Packs)
 	slices.Reverse(request.CreatorProfiles)
 	slices.Reverse(request.Worker.Tools)
 	slices.Reverse(request.Worker.PromptSlots)
@@ -217,5 +216,41 @@ func TestProfileDigestIsContentAddressed(t *testing.T) {
 	}
 	if ExecutorIdentity != "llm.agent@1" {
 		t.Fatalf("executor identity = %q", ExecutorIdentity)
+	}
+}
+
+// 分层任务的动态尾部按变化快慢排列（D100）：书级规则、全书层、弧层每条记录各占一行在前，
+// 本章层与任务在后；弧层追加一条，前面的字节不变。
+func TestLayeredTailKeepsSharedLayersFirst(t *testing.T) {
+	request := testCompileRequest(t)
+	request.StoryBook = json.RawMessage(`{"outline":[{"volume":1,"title":"远行"}]}`)
+	request.StoryRecords = []json.RawMessage{json.RawMessage(`{"chapter":1,"title":"启程"}`)}
+	first, err := Compile(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.StoryRecords = append(request.StoryRecords, json.RawMessage(`{"chapter":2,"title":"夜宿"}`))
+	request.StoryContext = json.RawMessage(`{"chapters":[{"chapter":2,"text":"雨"}]}`)
+	second, err := Compile(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var layers []string
+	for _, line := range strings.Split(second.DynamicTail, "\n") {
+		var block struct {
+			Layer string `json:"layer"`
+		}
+		if err := json.Unmarshal([]byte(line), &block); err != nil {
+			t.Fatal(err)
+		}
+		layers = append(layers, block.Layer)
+	}
+	if want := []string{"project_rules", LayerStoryBook, LayerStoryRecord, LayerStoryRecord, "story_context", "operation_task"}; !slices.Equal(layers, want) {
+		t.Fatalf("layers = %v", layers)
+	}
+	shared := first.DynamicTail[:strings.LastIndex(first.DynamicTail, `"layer":"story_record"`)]
+	shared = first.DynamicTail[:len(shared)+strings.Index(first.DynamicTail[len(shared):], "\n")+1]
+	if !strings.HasPrefix(second.DynamicTail, shared) {
+		t.Fatalf("appending a record changed the shared bytes:\n%s\n%s", first.DynamicTail, second.DynamicTail)
 	}
 }

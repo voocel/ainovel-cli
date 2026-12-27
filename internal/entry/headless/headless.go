@@ -49,8 +49,8 @@ func commands() []Command {
 			Usage: "operation start|restart|run|show|attempts|transcript|pause|resume|cancel|priority|recover|prune"},
 		{Name: "prompt", Summary: "提示词：查看、来源、对比、检查、重新编译", Storage: StorageFull, run: runPrompt,
 			Usage: "prompt show|sources|diff|lint|reload"},
-		{Name: "pack", Summary: "Pack：安装、导出、评测", Storage: StorageFull, run: runPack,
-			Usage: "pack install|export|eval"},
+		{Name: "pack", Summary: "创作包管理、AI 制包、预览与评测", Storage: StorageFull, run: runPack,
+			Usage: "pack init|scan|generate|preview|compare|list|install|uninstall|purge|export|eval"},
 		{Name: "profile", Summary: "Creator Profile：保存、查看、学习偏好、候选、确认", Storage: StorageFull, run: runProfile,
 			Usage: "profile save|show|learn|candidates|confirm"},
 		{Name: "artifact", Summary: "工件：列出、回收无引用对象", Storage: StorageFull, run: runArtifact,
@@ -132,15 +132,6 @@ func parseRevision(value string) (model.Revision, error) {
 		return 0, fmt.Errorf("invalid revision %q: %w", value, model.ErrInvalid)
 	}
 	return model.Revision(parsed), nil
-}
-
-// packRefs 把 --pack 列表转成不带版本的引用；调用方按需冻结最新 Revision。
-func packRefs(ids []string) []resource.PackRef {
-	packs := make([]resource.PackRef, len(ids))
-	for i, id := range ids {
-		packs[i] = resource.PackRef{ID: id}
-	}
-	return packs
 }
 
 func parseCreatorProfileRefs(values []string) ([]resource.CreatorProfileRef, error) {

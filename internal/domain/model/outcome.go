@@ -78,6 +78,7 @@ type RequirementCheck struct {
 	ID     string `json:"id"`
 	Status string `json:"status"`
 	Note   string `json:"note,omitempty"`
+	Quote  string `json:"quote,omitempty"`
 }
 
 // ReviewVerdict 是审阅 Operation 的版本化裁定（§6.4）：没有阻塞发现即通过，被违反的要求
@@ -222,11 +223,11 @@ func validateChecks(requirements []Requirement, verdict ReviewVerdict) error {
 			return fmt.Errorf("verdict check %q is outside the requested requirements %v: %w", check.ID, ids, ErrInvalid)
 		}
 		switch {
+		case requirement.Observation && check.Status == CheckViolated:
+			return fmt.Errorf("observation %q expects satisfied or pending: %w", check.ID, ErrInvalid)
 		case check.Status == CheckPending && requirement.Settle:
 			return fmt.Errorf("requirement %q must be settled in this window; declare %q or %q instead of %q: %w",
 				check.ID, CheckSatisfied, CheckViolated, CheckPending, ErrInvalid)
-		case check.Status == CheckViolated && verdict.Blocking() == 0:
-			return fmt.Errorf("review pass cannot declare requirement %q violated; report it as a blocking finding: %w", check.ID, ErrInvalid)
 		case check.Status == CheckViolated:
 			linked[check.ID] = false
 		}
@@ -242,7 +243,7 @@ func validateChecks(requirements []Requirement, verdict ReviewVerdict) error {
 	}
 	for _, check := range verdict.Checks {
 		if ok, violated := linked[check.ID]; violated && !ok {
-			return fmt.Errorf("violated requirement %q requires a blocking finding linked to it: %w", check.ID, ErrInvalid)
+			return fmt.Errorf("审阅记录 %q 缺少与 violated 对应的必改意见。先用 workspace_put_review 在原 key 下保存完整 findings，包含实际出错的 chapter、severity=blocking、requirement=%q 和具体的 note，再提交完整 checks: %w", verdict.ReviewKey, check.ID, ErrInvalid)
 		}
 	}
 	return nil

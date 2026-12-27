@@ -30,6 +30,7 @@ type ArcView struct {
 	Arc      int               `json:"arc"`
 	Title    string            `json:"title"`
 	Summary  string            `json:"summary"`
+	Finale   bool              `json:"finale,omitempty"` // 终章弧：故事在这一弧结束（D98）
 	Chapters []ChapterPlanView `json:"chapters,omitempty"`
 }
 
@@ -42,23 +43,23 @@ type ChapterPlanView struct {
 	Written bool     `json:"written,omitempty"`
 }
 
-// CompassView 是故事罗盘：终局、收官承诺与长线走到了哪。篇幅上限不进视图（D96）：规划
-// 按故事判断何时收官，触及上限时由提交边界说明。
+// CompassView 是故事罗盘：终局、已规划内容之后的走向，与长线走到了哪（D98）。
 type CompassView struct {
 	Ending  string       `json:"ending"`
-	Final   int          `json:"final,omitempty"`
+	Roadmap []string     `json:"roadmap,omitempty"`
 	Threads []ThreadView `json:"threads,omitempty"`
 }
 
-// ThreadView 是一条长线（D91）。章号由宿主按章节计划的引用推出：作答的章也算推进。
+// ThreadView 区分章纲安排与审阅确认的正文进展。
 type ThreadView struct {
+	Planned  int    `json:"planned,omitempty"` // 最近一章已写、章纲安排了推进
 	Name     string `json:"name"`
 	Question string `json:"question"`
 	Advanced int    `json:"advanced,omitempty"` // 最近推进它的已写章
 	Quiet    int    `json:"quiet,omitempty"`    // 此后又写了几章没有推进它；从未推进时是已写章数
 	Next     int    `json:"next,omitempty"`     // 下一个计划推进它的未写章
 	Answer   int    `json:"answer,omitempty"`   // 作答的章
-	Answered bool   `json:"answered,omitempty"` // 作答的那一章已写
+	Answered bool   `json:"answered,omitempty"` // 作答已经审阅确认
 }
 
 type EntityView struct {
@@ -80,6 +81,7 @@ type FactView struct {
 type ChapterText struct {
 	Chapter int    `json:"chapter"`
 	Title   string `json:"title"`
+	Words   int    `json:"words"`
 	Text    string `json:"text"`
 }
 
@@ -89,6 +91,9 @@ func (s *Story) Totals() Totals {
 		Chapters: len(s.ordered[model.PlanChapter]), Written: len(s.written),
 	}
 }
+
+// Closed 是蓝图是否已收官：有终章弧（D98）。
+func (s *Story) Closed() bool { return model.Closed(s.ordered[model.PlanArc]) }
 
 // Outline 把计划节点渲染成卷→弧→章的树；祖先自动补齐，节拍不进入模型视图。
 func (s *Story) Outline(ids []string) []VolumeView {
@@ -108,7 +113,7 @@ func (s *Story) Outline(ids []string) []VolumeView {
 			if !include[arc.ID] || arc.ParentID != volume.ID {
 				continue
 			}
-			arcView := ArcView{Arc: s.number[arc.ID], Title: arc.Title, Summary: arc.Summary}
+			arcView := ArcView{Arc: s.number[arc.ID], Title: arc.Title, Summary: arc.Summary, Finale: arc.Finale}
 			for _, chapter := range s.ordered[model.PlanChapter] {
 				if include[chapter.ID] && chapter.ParentID == arc.ID {
 					arcView.Chapters = append(arcView.Chapters, s.chapterPlanView(chapter))
@@ -130,36 +135,86 @@ func (s *Story) chapterPlanView(node model.PlanNode) ChapterPlanView {
 	return view
 }
 
+// WithEvidence 只影响进展视图，不修改共享故事索引或作品文档。
+func (s Story) WithEvidence(evidence model.ThreadEvidence) *Story {
+	s.evidence = evidence
+	return &s
+}
+
 // Compass 渲染故事罗盘；尚未规划时为 nil。
 func (s *Story) Compass() *CompassView {
 	compass := s.content.Compass
 	if compass == nil {
 		return nil
 	}
-	view := &CompassView{Ending: compass.Ending, Final: compass.Final}
+	view := &CompassView{Ending: compass.Ending, Roadmap: compass.Roadmap}
 	for _, thread := range compass.Threads {
 		view.Threads = append(view.Threads, s.threadView(thread))
 	}
 	return view
 }
 
+// Direction 是罗盘里只随规划改变的部分：终局、走向与各条长线的问题、作答章。分层上下文
+// 把它放进全书层（D100），写章推进带来的变化另由 Progress 给出。
+func (s *Story) Direction() *CompassView {
+	compass := s.content.Compass
+	if compass == nil {
+		return nil
+	}
+	view := &CompassView{Ending: compass.Ending, Roadmap: compass.Roadmap}
+	for _, thread := range compass.Threads {
+		view.Threads = append(view.Threads, ThreadView{Name: thread.Name, Question: thread.Question, Answer: s.chapterNumberOf(thread.Answer)})
+	}
+	return view
+}
+
+// ThreadProgress 是一条长线写到哪了：字段含义同 ThreadView。
+type ThreadProgress struct {
+	Planned  int    `json:"planned,omitempty"`
+	Name     string `json:"name"`
+	Advanced int    `json:"advanced,omitempty"`
+	Quiet    int    `json:"quiet,omitempty"`
+	Next     int    `json:"next,omitempty"`
+	Answered bool   `json:"answered,omitempty"`
+}
+
+// Progress 是各条长线随写章变化的进度。
+func (s *Story) Progress() []ThreadProgress {
+	if s.content.Compass == nil {
+		return nil
+	}
+	var progress []ThreadProgress
+	for _, thread := range s.content.Compass.Threads {
+		view := s.threadView(thread)
+		progress = append(progress, ThreadProgress{Name: view.Name, Planned: view.Planned, Advanced: view.Advanced, Quiet: view.Quiet, Next: view.Next, Answered: view.Answered})
+	}
+	return progress
+}
+
 func (s *Story) threadView(thread model.StoryThread) ThreadView {
 	view := ThreadView{Name: thread.Name, Question: thread.Question, Answer: s.chapterNumberOf(thread.Answer)}
-	_, view.Answered = s.written[thread.Answer]
+	result, reviewed := s.evidence[thread.ID]
+	_, writtenAnswer := s.written[thread.Answer]
+	view.Answered = result.Answered && writtenAnswer
 	written := 0
 	for _, node := range s.ordered[model.PlanChapter] {
 		_, done := s.written[node.ID]
 		advances := node.ID == thread.Answer || slices.Contains(node.Threads, thread.ID)
 		switch {
-		case done && advances:
-			view.Advanced, written = s.number[node.ID], 0
 		case done:
-			written++
+			if advances {
+				view.Planned = s.number[node.ID]
+			}
+			if advances && node.ID == result.Advanced {
+				view.Advanced, written = s.number[node.ID], 0
+			} else {
+				written++
+			}
 		case advances && view.Next == 0:
 			view.Next = s.number[node.ID]
 		}
 	}
-	if !view.Answered {
+	if reviewed && !view.Answered {
 		view.Quiet = written
 	}
 	return view
@@ -190,6 +245,9 @@ func (s *Story) Facts(ids []string) []FactView {
 	return views
 }
 
+// FactOf 渲染一条给定版本的事实，不必是当前版本：分层上下文按提交时的内容记下变化。
+func (s *Story) FactOf(fact model.CanonFact) FactView { return s.factView(fact) }
+
 func (s *Story) factView(fact model.CanonFact) FactView {
 	view := FactView{
 		Subject: s.subjectName(fact.SubjectID), Predicate: fact.Predicate, Value: fact.Value,
@@ -216,7 +274,7 @@ func (s *Story) Texts(ids []string) []ChapterText {
 	texts := make([]ChapterText, 0, len(ids))
 	for _, id := range ids {
 		if chapter, ok := s.manuscripts[id]; ok {
-			texts = append(texts, ChapterText{Chapter: s.chapterNumberOf(id), Title: s.plans[chapter.PlanNodeID].Title, Text: joinBlocks(chapter.Blocks)})
+			texts = append(texts, ChapterText{Chapter: s.chapterNumberOf(id), Title: s.plans[chapter.PlanNodeID].Title, Words: chapter.Runes(), Text: joinBlocks(chapter.Blocks)})
 		}
 	}
 	slices.SortFunc(texts, func(left, right ChapterText) int { return left.Chapter - right.Chapter })

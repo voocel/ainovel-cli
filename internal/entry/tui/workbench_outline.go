@@ -23,7 +23,6 @@ type outlineRow struct {
 	level       int // 缩进级数：在卷下为 1，每级两列；弧与章同级，目录看起来只有卷与章两级
 	placeholder bool
 	collapsed   bool // 头行且已折叠
-	empty       bool // 头行下面还没有节点（滚动规划尚未展开的故事弧）：不显示箭头、不可折叠
 	chapters    int  // 子树章节数
 	pending     int  // 子树待确认章数
 	confirmed   int
@@ -38,7 +37,6 @@ func (r outlineRow) isChapter() bool { return r.node.Node.Kind == domainmodel.Pl
 func (r outlineRow) header() bool {
 	return r.node.Node.Kind == domainmodel.PlanVolume || r.node.Node.Kind == domainmodel.PlanArc
 }
-func (r outlineRow) foldable() bool { return r.header() && !r.empty }
 
 // outlineDepth 卷→弧→章的层级深度；beat 是章内节拍，不入目录。
 func outlineDepth(kind domainmodel.PlanNodeKind) (int, bool) {
@@ -54,7 +52,7 @@ func outlineDepth(kind domainmodel.PlanNodeKind) (int, bool) {
 	}
 }
 
-type outlineNodeStats struct{ children, chapters, pending, confirmed, unresolved int }
+type outlineNodeStats struct{ chapters, pending, confirmed, unresolved int }
 
 func outlineStats(outline []workbench.OutlineNode, unresolved map[int]bool) map[string]outlineNodeStats {
 	stats := make(map[string]outlineNodeStats)
@@ -63,11 +61,6 @@ func outlineStats(outline []workbench.OutlineNode, unresolved map[int]bool) map[
 		depth, ok := outlineDepth(entry.Node.Kind)
 		if !ok {
 			continue
-		}
-		if parent := min(depth, len(ancestors)); parent > 0 {
-			s := stats[ancestors[parent-1]]
-			s.children++
-			stats[ancestors[parent-1]] = s
 		}
 		if entry.Node.Kind == domainmodel.PlanChapter {
 			for _, id := range ancestors {
@@ -172,7 +165,7 @@ func (m model) buildOutlineRows() []outlineRow {
 		if depth < 2 {
 			ancestors[depth] = entry.Node.Title
 			s := stats[entry.Node.ID]
-			row.chapters, row.pending, row.confirmed, row.unresolved, row.empty = s.chapters, s.pending, s.confirmed, s.unresolved, s.children == 0
+			row.chapters, row.pending, row.confirmed, row.unresolved = s.chapters, s.pending, s.confirmed, s.unresolved
 		}
 		if entry.Node.Kind != domainmodel.PlanChapter && bench.collapsed[entry.Node.ID] {
 			row.collapsed = true
@@ -457,16 +450,14 @@ func (m *model) toggleFold(id string) string {
 	return ""
 }
 
-// clickOutlineRow 与键盘选章同一入口：章行选中并固定，头行折叠/展开（空头行只选中），占位行无动作。
+// clickOutlineRow 与键盘选章同一入口：章行选中并固定，头行折叠/展开，占位行无动作。
 func (m *model) clickOutlineRow(index int) {
 	row := m.outlineRows()[index]
 	switch {
 	case row.placeholder:
 	case row.header():
 		m.bench.cursor, m.bench.pane, m.bench.pinned = index, benchPaneOutline, true
-		if row.foldable() {
-			m.bench.notice = m.toggleFold(row.node.Node.ID)
-		}
+		m.bench.notice = m.toggleFold(row.node.Node.ID)
 	default:
 		m.bench.pane = benchPaneOutline
 		m.selectOutline(index)
@@ -588,8 +579,7 @@ func (m model) directoryNote() []string {
 
 // outlineRowLine 一行目录：一列选中标记，在卷下缩进两列，两列行标（折叠箭头或章节状态），
 // 再接文字。卷顶格、标出序号；弧与章同级，用强调色区分；折叠的卷弧在右端淡色标出「已入稿/
-// 章数」，名字先占位置；下面还没有节点的卷弧没有箭头，注明待展开，开放期末尾交代后续随创作
-// 推进规划（滚动规划，D67/D73）。全书行与卷名对齐。
+// 章数」，名字先占位置；开放期末尾交代后续随创作推进规划（D98）。全书行与卷名对齐。
 func (m model) outlineRowLine(row outlineRow, selected bool, width int) string {
 	indent := strings.Repeat("  ", row.level)
 	switch {
@@ -616,15 +606,10 @@ func (m model) outlineRowLine(row outlineRow, selected bool, width int) string {
 	if row.node.Node.Kind == domainmodel.PlanArc {
 		style = benchTheme.Accent
 	}
-	label, pending, marked, progress := "", "", "", ""
-	switch {
-	case row.empty:
-		fold, label = "  ", " · 待展开"
-	case row.collapsed:
+	pending, marked, progress := "", "", ""
+	if row.collapsed {
 		fold = "▸ "
-		if row.chapters > 0 {
-			progress = fmt.Sprintf("%d/%d", row.confirmed, row.chapters)
-		}
+		progress = fmt.Sprintf("%d/%d", row.confirmed, row.chapters)
 	}
 	if row.node.Proposed || row.collapsed && row.pending > 0 {
 		pending = " ◇"
@@ -633,15 +618,15 @@ func (m model) outlineRowLine(row outlineRow, selected bool, width int) string {
 	if row.collapsed && row.unresolved > 0 {
 		marked = fmt.Sprintf(" !%d", row.unresolved)
 	}
-	room := width - 2 - lipgloss.Width(indent+fold+label+pending+marked)
+	room := width - 2 - lipgloss.Width(indent+fold+pending+marked)
 	if progress != "" {
 		room -= lipgloss.Width(progress) + 1
 	}
 	text := indent + fold + truncate(title, max(1, room))
 	if selected {
-		return benchTheme.Selected.Render(alignRight("▎"+text+label+pending+marked, progress, width))
+		return benchTheme.Selected.Render(alignRight("▎"+text+pending+marked, progress, width))
 	}
-	return alignRight(" "+style.Render(text)+benchTheme.Muted.Render(label)+benchTheme.Warning.Render(pending+marked), benchTheme.Muted.Render(progress), width)
+	return alignRight(" "+style.Render(text)+benchTheme.Warning.Render(pending+marked), benchTheme.Muted.Render(progress), width)
 }
 
 // unresolvedChapters 是带着尚未被接受的阻塞意见的章号（D94）：正在按意见重写，或自动修订

@@ -151,7 +151,7 @@ func TestPlanningKeepsWrittenChaptersAndTheirAnswers(t *testing.T) {
 			"plan-2": {ID: "plan-2", Kind: PlanChapter, Turn: "转折", ParentID: "arc-1", Order: 2, Title: "死信房", Summary: "按编号找柜格", Threads: []string{"t2"}},
 		},
 		chapters: map[string]ManuscriptChapter{"chapter-1": {ID: "chapter-1", PlanNodeID: "plan-1", Number: 1}},
-		compass: &Compass{ScaleMax: 50, Ending: "找到姐姐", Threads: []StoryThread{
+		compass: &Compass{Ending: "找到姐姐", Threads: []StoryThread{
 			{ID: "t1", Name: "钥匙", Question: "钥匙开哪扇门", Answer: "plan-1"},
 			{ID: "t2", Name: "姐姐", Question: "姐姐为何失踪", Answer: "plan-2"},
 		}},
@@ -184,7 +184,7 @@ func TestPlanningKeepsWrittenChaptersAndTheirAnswers(t *testing.T) {
 			[]PlanNode{edited("plan-1", func(node *PlanNode) { node.Threads = nil })}, "planning may not edit chapter"},
 		{"written chapter keeps its turn", answers("plan-1", "plan-2"),
 			[]PlanNode{edited("plan-1", func(node *PlanNode) { node.Turn = "钥匙是假的" })}, "planning may not edit chapter"},
-		{"blueprint needs threads", Compass{ScaleMax: 50, Ending: "找到姐姐"}, nil, "requires compass threads"},
+		{"blueprint needs threads", Compass{Ending: "找到姐姐"}, nil, "requires compass threads"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			projected := story{plans: make(map[string]PlanNode), chapters: base.chapters, compass: &c.compass}

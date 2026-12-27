@@ -132,6 +132,10 @@ func testRun(target, budget int) model.CreationRun {
 	}
 }
 
+func fixtureReview(chapters []string) model.ReviewRangeInput {
+	return model.ReviewRangeInput{ChapterIDs: chapters, Requirements: []model.Requirement{premiseCheck("故事")}}
+}
+
 func TestNovelDeriverNextFollowsNovelRules(t *testing.T) {
 	run := testRun(5, 1)
 	first := []string{"chapter-i", "chapter-ii", "chapter-iii"}
@@ -155,26 +159,26 @@ func TestNovelDeriverNextFollowsNovelRules(t *testing.T) {
 		wantFail string
 		check    func(t *testing.T, work creation.WorkItem)
 	}{
-		{name: "empty plan develops", wantKind: model.OperationDevelopPlan, wantID: "run:book:1:plan:f5:s0:e0"},
+		{name: "empty plan develops", wantKind: model.OperationDevelopPlan, wantID: "run:book:1:plan:f5"},
 		{name: "unwritten window writes next chapter", plans: 3, written: 1,
 			wantKind: model.OperationWriteChapter, wantID: "run:book:1:chapter:chapter-plan-ii"},
 		{name: "written window reviews before extending", plans: 3, written: 3,
-			wantKind: model.OperationReviewRange, wantID: reviewOperationID(run.ID, 2, model.ReviewRangeInput{ChapterIDs: first}),
+			wantKind: model.OperationReviewRange, wantID: reviewOperationID(run.ID, 2, fixtureReview(first)),
 			check: func(t *testing.T, work creation.WorkItem) {
 				input := work.Input.(model.ReviewRangeInput)
-				if len(input.ChapterIDs) != 3 || len(input.Requirements) != 0 || len(input.Basis.Documents) == 0 {
+				if len(input.ChapterIDs) != 3 || len(input.Requirements) != 1 || !input.Requirements[0].RequireQuote || !input.Requirements[0].Settle || len(input.Basis.Documents) == 0 {
 					t.Fatalf("window review input = %#v", input)
 				}
 			}},
 		// 蓝图一次铺满也按窗口审（D62/D67）：前 3 章已装满审阅容量，写第 4 章前先审。
 		{name: "full blueprint reviews each window before writing on", plans: 5, written: 3,
-			wantKind: model.OperationReviewRange, wantID: reviewOperationID(run.ID, 2, model.ReviewRangeInput{ChapterIDs: first})},
+			wantKind: model.OperationReviewRange, wantID: reviewOperationID(run.ID, 2, fixtureReview(first))},
 		{name: "reviewed window writes on", plans: 5, written: 3,
 			evidence: Evidence{Verdicts: []StoredVerdict{firstPass}},
 			wantKind: model.OperationWriteChapter, wantID: "run:book:1:chapter:chapter-plan-iiii"},
 		{name: "reviewed window extends with notes", plans: 3, written: 3,
 			evidence: Evidence{Verdicts: []StoredVerdict{storedTestVerdict("review-a", 1, first, note)}},
-			wantKind: model.OperationRevisePlan, wantID: "run:book:1:plan:extend:3:f5:s0:e0",
+			wantKind: model.OperationRevisePlan, wantID: "run:book:1:plan:extend:3:f5",
 			check: func(t *testing.T, work creation.WorkItem) {
 				input := work.Input.(model.RevisePlanInput)
 				if input.ExistingChapters != 3 || len(input.ReviewNotes) != 1 {
@@ -187,7 +191,7 @@ func TestNovelDeriverNextFollowsNovelRules(t *testing.T) {
 		// 按审阅标准判的阻塞，预算用尽后标记在章上接着写（D94）。
 		{name: "exhausted budget marks and moves on", plans: 3, written: 3,
 			evidence: Evidence{Verdicts: []StoredVerdict{storedTestVerdict("review-a", 1, first, blocking)}, Repairs: map[string]int{"chapter-ii": 1}},
-			wantKind: model.OperationRevisePlan, wantID: "run:book:1:plan:extend:3:f5:s0:e0"},
+			wantKind: model.OperationRevisePlan, wantID: "run:book:1:plan:extend:3:f5"},
 		// 违反用户要求的阻塞，预算用尽后等用户。
 		{name: "exhausted budget on a requirement waits", plans: 3, written: 3,
 			evidence: Evidence{Verdicts: []StoredVerdict{storedTestVerdict("review-a", 1, first, unmet)}, Repairs: map[string]int{"chapter-ii": 1}},
@@ -203,7 +207,7 @@ func TestNovelDeriverNextFollowsNovelRules(t *testing.T) {
 		// 完成时只审尚未覆盖的窗口，不再累计重审全书。
 		{name: "complete manuscript reviews the uncovered window", plans: 5, written: 5,
 			evidence: Evidence{Verdicts: []StoredVerdict{firstPass}},
-			wantKind: model.OperationReviewRange, wantID: reviewOperationID(run.ID, 2, model.ReviewRangeInput{ChapterIDs: last}),
+			wantKind: model.OperationReviewRange, wantID: reviewOperationID(run.ID, 2, fixtureReview(last)),
 			check: func(t *testing.T, work creation.WorkItem) {
 				if input := work.Input.(model.ReviewRangeInput); len(input.ChapterIDs) != 2 || input.ChapterIDs[0] != "chapter-iiii" {
 					t.Fatalf("final window input = %#v", input)
@@ -223,10 +227,10 @@ func TestNovelDeriverNextFollowsNovelRules(t *testing.T) {
 			evidence: Evidence{Verdicts: []StoredVerdict{
 				storedTestVerdict("review-a", 1, first, blocking), storedTestVerdict("review-b", 2, first, nil),
 			}},
-			wantKind: model.OperationRevisePlan, wantID: "run:book:1:plan:extend:3:f5:s0:e0"},
+			wantKind: model.OperationRevisePlan, wantID: "run:book:1:plan:extend:3:f5"},
 		{name: "accepted blocking finding passes the window", plans: 3, written: 3,
 			evidence: Evidence{Verdicts: []StoredVerdict{acceptedVerdict(storedTestVerdict("review-a", 1, first, blocking), "review-a/0")}},
-			wantKind: model.OperationRevisePlan, wantID: "run:book:1:plan:extend:3:f5:s0:e0"},
+			wantKind: model.OperationRevisePlan, wantID: "run:book:1:plan:extend:3:f5"},
 		{name: "accepted final finding completes", plans: 5, written: 5,
 			evidence: Evidence{Verdicts: []StoredVerdict{firstPass, acceptedVerdict(storedTestVerdict("review-b", 2, last, lastBlocking), "review-b/0")}},
 			wantDone: "全书 5 章完成并通过审阅"},

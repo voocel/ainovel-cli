@@ -20,19 +20,22 @@ type DirectiveView struct {
 
 // Task 把任务输入渲染成故事语言（D66）：章号代替章节 ID，待核验事实给出内容，
 // 证据基线、基线 Revision 与提案 ID 这类宿主簿记不进入模型视图。
-func (s *Story) Task(kind model.OperationKind, raw json.RawMessage) (json.RawMessage, error) {
-	input, err := model.DecodeTaskInput(kind, raw)
-	if err != nil {
-		return nil, err
-	}
+func (s *Story) Task(input model.TaskInput) (json.RawMessage, error) {
 	var view any
 	switch input := input.(type) {
 	case *model.DevelopPlanInput:
-		view = input
+		view = struct {
+			*model.DevelopPlanInput
+			schedule
+		}{input, s.schedule(0, 0, input.FixedChapters)}
 	case *model.RevisePlanInput:
 		plan := *input
 		plan.Basis = model.EvidenceBasis{}
-		view = plan
+		plan.Threads = nil // 已按故事语言渲染进罗盘
+		view = struct {
+			model.RevisePlanInput
+			schedule
+		}{plan, s.schedule(plan.ExistingChapters, 0, plan.FixedChapters)}
 	case *model.ReviseCanonInput:
 		pending := make([]string, 0, len(input.FactIDs))
 		for _, id := range input.FactIDs {
@@ -46,27 +49,43 @@ func (s *Story) Task(kind model.OperationKind, raw json.RawMessage) (json.RawMes
 			Pending []FactView `json:"pending_facts,omitempty"`
 			Reason  string     `json:"reason"`
 			Goal    string     `json:"goal,omitempty"`
-		}{s.chapterNumberOf(input.ChapterID), s.Facts(pending), input.Reason, input.Goal}
+		}{s.chapterNumberOf(input.ChapterID), s.taskFacts(pending), input.Reason, input.Goal}
 	case *model.WriteChapterInput:
+		n := s.chapterNumberOf(input.ChapterPlanID)
 		view = struct {
-			Chapter    int             `json:"chapter"`
+			Chapter int `json:"chapter"`
+			schedule
 			Directives []DirectiveView `json:"directives,omitempty"`
 			Goal       string          `json:"goal,omitempty"`
-		}{s.chapterNumberOf(input.ChapterPlanID), s.directives(input.Directives), input.Goal}
+		}{n, s.schedule(0, n, 0), s.directives(input.Directives), input.Goal}
 	case *model.RewriteChapterInput:
+		n := s.chapterNumberOf(input.ChapterPlanID)
 		view = struct {
-			Chapter    int             `json:"chapter"`
-			Findings   []string        `json:"findings,omitempty"`
-			Directives []DirectiveView `json:"directives,omitempty"`
-			Goal       string          `json:"goal,omitempty"`
-		}{s.chapterNumberOf(input.ChapterPlanID), input.Findings, s.directives(input.Directives), input.Goal}
+			Chapter int `json:"chapter"`
+			schedule
+			ChapterFacts []FactView      `json:"chapter_facts"`
+			Findings     []string        `json:"findings,omitempty"`
+			Directives   []DirectiveView `json:"directives,omitempty"`
+			Goal         string          `json:"goal,omitempty"`
+		}{n, s.schedule(0, n, 0), s.taskFacts(s.sourcedFrom(input.ChapterID)), input.Findings, s.directives(input.Directives), input.Goal}
 	case *model.ReworkChapterInput:
+		n := s.chapterNumberOf(input.ChapterPlanID)
 		view = struct {
-			Chapter    int             `json:"chapter"`
-			Directives []DirectiveView `json:"directives"`
-			Goal       string          `json:"goal,omitempty"`
-		}{s.chapterNumberOf(input.ChapterPlanID), s.directives(input.Directives), input.Goal}
+			Chapter int `json:"chapter"`
+			schedule
+			ChapterFacts []FactView      `json:"chapter_facts"`
+			Directives   []DirectiveView `json:"directives"`
+			Goal         string          `json:"goal,omitempty"`
+		}{n, s.schedule(0, n, 0), s.taskFacts(s.sourcedFrom(input.ChapterID)), s.directives(input.Directives), input.Goal}
 	case *model.ReviewRangeInput:
+		requirements := slices.Clone(input.Requirements)
+		for i := range requirements {
+			if ids := requirements[i].ChapterIDs; len(ids) > 0 {
+				requirements[i].Text = fmt.Sprintf("仅适用章号 %v。%s", s.chapterNumbers(ids), requirements[i].Text)
+				requirements[i].ChapterIDs = nil
+			}
+			requirements[i].AnswerChapterID = "" // 对外只用核验文本里的章号
+		}
 		prior := make([]Finding, 0, len(input.PriorFindings))
 		for _, finding := range input.PriorFindings {
 			prior = append(prior, Finding{Chapter: s.chapterNumberOf(finding.ChapterID), Severity: finding.Severity, Note: finding.Note, Requirement: finding.Requirement})
@@ -78,11 +97,20 @@ func (s *Story) Task(kind model.OperationKind, raw json.RawMessage) (json.RawMes
 			PriorFindings []Finding           `json:"prior_findings,omitempty"`
 			Requirements  []model.Requirement `json:"requirements,omitempty"`
 			Goal          string              `json:"goal,omitempty"`
-		}{s.chapterNumbers(input.ChapterIDs), s.chapterNumbers(input.Reviewed), input.Satisfied, prior, input.Requirements, input.Goal}
+		}{s.chapterNumbers(input.ChapterIDs), s.chapterNumbers(input.Reviewed), input.Satisfied, prior, requirements, input.Goal}
 	default:
-		return nil, fmt.Errorf("operation %s has no story-language task view: %w", kind, model.ErrInvalid)
+		return nil, fmt.Errorf("task %T has no story-language view: %w", input, model.ErrInvalid)
 	}
 	return json.Marshal(view)
+}
+
+// 任务顶层已指明来源章，提交时由宿主填写。回查和跨章上下文仍保留各自的来源。
+func (s *Story) taskFacts(ids []string) []FactView {
+	facts := s.Facts(ids)
+	for i := range facts {
+		facts[i].Chapter = 0
+	}
+	return facts
 }
 
 func (s *Story) directives(directives []model.Directive) []DirectiveView {
@@ -179,4 +207,52 @@ func (s *Story) Findings(input model.ReviewRangeInput, findings []Finding) ([]mo
 		result = append(result, landed)
 	}
 	return result, nil
+}
+
+// VerifyQuotes 只验证引句来源。引句是否足以支持结论由审阅者判断。
+func (s *Story) VerifyQuotes(input model.ReviewRangeInput, checks []model.RequirementCheck) error {
+	requested := make(map[string]model.Requirement, len(input.Requirements))
+	for _, req := range input.Requirements {
+		requested[req.ID] = req
+	}
+	var required, optional []string
+	for _, check := range checks {
+		req := requested[check.ID]
+		quote := strings.TrimSpace(check.Quote)
+		needsEvidence := req.RequireQuote && check.Status == model.CheckSatisfied
+		if needsEvidence && (quote == "" || strings.TrimSpace(check.Note) == "") {
+			required = append(required, check.ID)
+			continue
+		}
+		if quote == "" {
+			continue
+		}
+		found := slices.ContainsFunc(input.ChapterIDs, func(id string) bool {
+			if len(req.ChapterIDs) != 0 && !slices.Contains(req.ChapterIDs, id) {
+				return false
+			}
+			if req.AnswerChapterID != "" && req.AnswerChapterID != id {
+				return false
+			}
+			return slices.ContainsFunc(s.manuscripts[id].Blocks, func(b model.ManuscriptBlock) bool {
+				return strings.Contains(b.Text, quote)
+			})
+		})
+		if !found && needsEvidence {
+			required = append(required, check.ID)
+		} else if !found {
+			optional = append(optional, check.ID)
+		}
+	}
+	if len(required)+len(optional) == 0 {
+		return nil
+	}
+	var problems []string
+	if len(required) > 0 {
+		problems = append(problems, fmt.Sprintf("%v 缺少依据或引句不匹配。先调用 authority_read 传 chapter 回查对应章，从返回的 text 复制连续短语填 quote，保留人名、代词和标点原样。解释写在 note。不要摘录章纲，证据不足请修正结论", required))
+	}
+	if len(optional) > 0 {
+		problems = append(problems, fmt.Sprintf("%v 的引句与原文不符。这些项无需 quote，请删去该字段，概括放在 note 里", optional))
+	}
+	return fmt.Errorf("%s。修正后重新调用 verdict_submit 提交全部 checks: %w", strings.Join(problems, "。"), model.ErrInvalid)
 }

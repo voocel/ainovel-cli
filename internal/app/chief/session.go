@@ -82,10 +82,11 @@ type Session struct {
 
 	// sending 让送出的话按先后进入会话，也守着对话的载入与会话的建立：书况渲染要读库，
 	// 不能在 mu 里做。
-	sending sync.Mutex
-	loaded  bool
-	log     []model.ConversationMessage // 载入的对话，交给第一次建立的会话
-	conv    *capability.Conversation
+	sending       sync.Mutex
+	loaded        bool
+	log           []model.ConversationMessage // 载入的对话，交给第一次建立的会话
+	conv          *capability.Conversation
+	assetsChanged bool
 
 	mu      sync.Mutex
 	entries []Entry
@@ -278,10 +279,27 @@ func (s *Session) run(ctx context.Context, cancel context.CancelFunc, conv *capa
 }
 
 // conversation 第一次用到时编译主编并接上已有对话；之后整个会话沿用（§7.4 稳定前缀）。
+// AssetsChanged 让下一回合重新编译主编方法，当前回合与中途追加的话仍用原会话。
+func (s *Session) AssetsChanged() {
+	s.sending.Lock()
+	defer s.sending.Unlock()
+	s.assetsChanged = true
+}
+
 // 调用方持有 sending。
 func (s *Session) conversation(ctx context.Context) (*capability.Conversation, error) {
 	if s.conv != nil {
-		return s.conv, nil
+		s.mu.Lock()
+		busy := s.turn != nil
+		s.mu.Unlock()
+		if !s.assetsChanged || busy {
+			return s.conv, nil
+		}
+		log, err := s.service.store.ListConversation(ctx, s.projectID)
+		if err != nil {
+			return nil, err
+		}
+		s.log = log
 	}
 	if err := s.load(ctx); err != nil {
 		return nil, err
@@ -307,7 +325,7 @@ func (s *Session) conversation(ctx context.Context) (*capability.Conversation, e
 	if err != nil {
 		return nil, err
 	}
-	s.conv, s.log = conv, nil
+	s.conv, s.log, s.assetsChanged = conv, nil, false
 	return conv, nil
 }
 

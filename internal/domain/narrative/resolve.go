@@ -14,25 +14,31 @@ import (
 // Submission 是模型用故事语言写的提交（D66）：不含任何文档 ID。正文不在这里，
 // 由宿主按工作稿键与版本装配后随 drafts 传入。
 type Submission struct {
-	Compass  *CompassEdit  `json:"compass,omitempty"`
-	Threads  []ThreadEdit  `json:"threads,omitempty"`
-	Volumes  []VolumeEdit  `json:"volumes,omitempty"`
-	Arcs     []ArcEdit     `json:"arcs,omitempty"`
-	Chapters []ChapterEdit `json:"chapters,omitempty"`
-	Entities []EntityEdit  `json:"entities,omitempty"`
-	Facts    []FactEdit    `json:"facts,omitempty"`
-	Confirm  []FactRef     `json:"confirm_facts,omitempty"`
-	Remove   []FactRef     `json:"remove_facts,omitempty"`
+	Compass *CompassEdit `json:"compass,omitempty"`
+	Threads []ThreadEdit `json:"threads,omitempty"`
+	PlanEdits
+	Entities []EntityEdit `json:"entities,omitempty"`
+	Facts    []FactEdit   `json:"facts,omitempty"`
 	// Outline 是返工重申报的本章章题、章纲与转折（D87、D92）。
 	Outline *OutlineEdit `json:"outline,omitempty"`
 }
 
-// CompassEdit 替换罗盘的终局与收官承诺；ScaleMax 只在申请超过上限时给出，省略保持原样
-// （D96）。长线另按 ThreadEdit 编辑。
+// PlanEdits 是卷弧章的编辑，新增与修改分开（D99）：新增的紧接现有总数连续编号、给齐内容；
+// 修改的按已有序号定位，只改给出的字段。两种写法各自完整，工具 Schema 照它们给出必填项。
+type PlanEdits struct {
+	AddVolumes   []NewVolume       `json:"add_volumes,omitempty"`
+	AddArcs      []NewArc          `json:"add_arcs,omitempty"`
+	AddChapters  []NewChapter      `json:"add_chapters,omitempty"`
+	EditVolumes  []VolumeRevision  `json:"edit_volumes,omitempty"`
+	EditArcs     []ArcRevision     `json:"edit_arcs,omitempty"`
+	EditChapters []ChapterRevision `json:"edit_chapters,omitempty"`
+}
+
+// CompassEdit 修订罗盘的方向（D98）：给出的字段替换原值，省略的保持原样；Roadmap 给出即
+// 整体替换。长线另按 ThreadEdit 编辑。
 type CompassEdit struct {
-	ScaleMax int    `json:"scale_max,omitempty"`
-	Ending   string `json:"ending"`
-	Final    int    `json:"final,omitempty"`
+	Ending  string   `json:"ending,omitempty"`
+	Roadmap []string `json:"roadmap,omitempty"`
 }
 
 // ThreadEdit 按短名定位长线（D91）：已有的就地修改，否则新立；Answer 是作答的章号。
@@ -49,31 +55,53 @@ type OutlineEdit struct {
 	Turn    string `json:"turn"`
 }
 
-// 计划编辑按序号定位：已有序号是修改（空字段保持原值），紧接末尾的序号是新增；Remove 删去
-// 下面还没有节点的卷与故事弧（D97）。
-type VolumeEdit struct {
+type NewVolume struct {
+	Volume  int    `json:"volume"`
+	Title   string `json:"title"`
+	Summary string `json:"summary"`
+}
+
+// NewArc 的 Finale 把这一弧标为终章弧（D98）：故事在这一弧结束。
+type NewArc struct {
+	Arc     int    `json:"arc"`
+	Volume  int    `json:"volume"`
+	Title   string `json:"title"`
+	Summary string `json:"summary"`
+	Finale  bool   `json:"finale,omitempty"`
+}
+
+// NewChapter 的 Turn 是本章的转折（D92），Threads 是本章推进的长线短名。
+type NewChapter struct {
+	Chapter int      `json:"chapter"`
+	Arc     int      `json:"arc"`
+	Title   string   `json:"title"`
+	Summary string   `json:"summary"`
+	Turn    string   `json:"turn"`
+	Threads []string `json:"threads,omitempty"`
+}
+
+// 修改按已有序号定位，空字段保持原值；上级序号给出即移到它下面。
+type VolumeRevision struct {
 	Volume  int    `json:"volume"`
 	Title   string `json:"title,omitempty"`
 	Summary string `json:"summary,omitempty"`
-	Remove  bool   `json:"remove,omitempty"`
 }
 
-type ArcEdit struct {
+type ArcRevision struct {
 	Arc     int    `json:"arc"`
 	Volume  int    `json:"volume,omitempty"`
 	Title   string `json:"title,omitempty"`
 	Summary string `json:"summary,omitempty"`
-	Remove  bool   `json:"remove,omitempty"`
+	Finale  *bool  `json:"finale,omitempty"` // 给出即改：true 标为终章弧，false 撤掉，省略保持原样
 }
 
-type ChapterEdit struct {
-	Chapter int    `json:"chapter"`
-	Arc     int    `json:"arc,omitempty"`
-	Title   string `json:"title,omitempty"`
-	Summary string `json:"summary,omitempty"`
-	// Turn 是本章的转折（D92），新增的章必填。
-	Turn string `json:"turn,omitempty"`
-	// Threads 是本章推进的长线短名：给出即整体替换，省略保持原样。
+// ChapterRevision 的 Threads 给出即整体替换，省略保持原样。
+type ChapterRevision struct {
+	Chapter int      `json:"chapter"`
+	Arc     int      `json:"arc,omitempty"`
+	Title   string   `json:"title,omitempty"`
+	Summary string   `json:"summary,omitempty"`
+	Turn    string   `json:"turn,omitempty"`
 	Threads []string `json:"threads,omitempty"`
 }
 
@@ -88,9 +116,10 @@ type EntityEdit struct {
 
 // FactEdit 写入一条事实；种类由谓词前缀决定。Chapter 是来源章，单章任务由宿主填。
 type FactEdit struct {
+	Action           string          `json:"action,omitempty"`
 	Subject          string          `json:"subject"`
 	Predicate        string          `json:"predicate"`
-	Value            json.RawMessage `json:"value"`
+	Value            json.RawMessage `json:"value,omitempty"`
 	Chapter          int             `json:"chapter,omitempty"`
 	EffectiveChapter int             `json:"effective_chapter,omitempty"`
 	Resolved         bool            `json:"resolved,omitempty"`
@@ -115,8 +144,8 @@ func (s *Story) Resolve(input model.TaskInput, submission Submission, drafts []m
 
 func (s *Story) resolver(direct bool) *resolver {
 	r := &resolver{
-		story: s, ids: s.allocator(), created: make(map[model.PlanNodeKind][]string), removed: make(map[string]bool),
-		names: make(map[string]string), touched: make(map[string]bool), chapters: make(map[int]string), direct: direct,
+		story: s, ids: s.allocator(), created: make(map[model.PlanNodeKind][]string),
+		names: make(map[string]string), touched: make(map[factKey]bool), chapters: make(map[int]string), direct: direct,
 	}
 	if s.content.Compass != nil {
 		compass := *s.content.Compass
@@ -143,14 +172,12 @@ func (r *resolver) submission(input model.TaskInput, submission Submission, draf
 	// 长线先立后用：章节编辑按短名引用它们，作答章在章节编辑之后解析，新增的章也能作答。
 	steps := []func() error{
 		func() error { return r.defineThreads(submission.Compass, submission.Threads) },
-		func() error { return r.plan(model.PlanVolume, "", volumeEdits(submission.Volumes)) },
-		func() error { return r.plan(model.PlanArc, model.PlanVolume, arcEdits(submission.Arcs)) },
-		func() error { return r.plan(model.PlanChapter, model.PlanArc, chapterEdits(submission.Chapters)) },
+		func() error { return r.plan(model.PlanVolume, "", submission.volumes()) },
+		func() error { return r.plan(model.PlanArc, model.PlanVolume, r.arcEdits(input, submission.PlanEdits)) },
+		func() error { return r.plan(model.PlanChapter, model.PlanArc, submission.chapters()) },
 		func() error { return r.answerThreads(submission.Threads) },
 		func() error { return r.entities(submission.Entities) },
 		func() error { return r.facts(submission.Facts) },
-		func() error { return r.references(submission.Confirm, true) },
-		func() error { return r.references(submission.Remove, false) },
 	}
 	for _, step := range steps {
 		if err := step(); err != nil {
@@ -158,6 +185,23 @@ func (r *resolver) submission(input model.TaskInput, submission Submission, draf
 		}
 	}
 	return nil
+}
+
+// 固定篇幅的终章弧由章数唯一确定。结构校验仍检查末章归属和长线作答。
+func (r *resolver) arcEdits(input model.TaskInput, plan PlanEdits) []planEdit {
+	edits := plan.arcs()
+	fixed, _ := model.PlanRequest(input)
+	if fixed == 0 || len(r.story.ordered[model.PlanChapter])+len(plan.AddChapters) != fixed {
+		return edits
+	}
+	last := len(r.story.ordered[model.PlanArc]) + len(plan.AddArcs)
+	for i := range edits {
+		if edits[i].number == last {
+			edits[i].finale = new(true)
+			return edits
+		}
+	}
+	return append(edits, planEdit{number: last, finale: new(true)})
 }
 
 // outline 处理返工重申报的章题、章纲与转折（D87、D92）：返工的章写了什么由重写后的正文
@@ -187,9 +231,8 @@ type resolver struct {
 	// compass 是解析中的罗盘：基线的副本加本次的编辑，尚未规划时为 nil。
 	compass  *model.Compass
 	created  map[model.PlanNodeKind][]string // 本次新增的计划节点，按序号
-	removed  map[string]bool                 // 本次删去的计划节点
 	names    map[string]string               // 本次提交的实体名称与别名 → ID
-	touched  map[string]bool                 // 本次已处理的事实
+	touched  map[factKey]bool                // 包含本次新建、基线中还查不到的事实
 	scope    []string                        // 事实可以来源的正文章节
 	chapters map[int]string                  // 本次工作稿的章号 → 正文 ID
 	// direct 是不属于任务的修改（主编，D77）：事实可以来源于任何已写的章，不给来源章时
@@ -206,74 +249,81 @@ func (r *resolver) put(kind model.DocumentKind, id string, value any) error {
 	return nil
 }
 
+// planEdit 是一处卷弧章编辑的统一形状：add 是新增，否则是修改已有的。
 type planEdit struct {
+	add            bool
 	number, parent int
 	title, summary string
 	turn           string   // 仅章
 	threads        []string // 长线短名；nil 保持原样
-	remove         bool     // 仅卷与故事弧
+	finale         *bool    // 仅故事弧；nil 保持原样
 }
 
-func volumeEdits(edits []VolumeEdit) []planEdit {
-	result := make([]planEdit, len(edits))
-	for i, edit := range edits {
-		result[i] = planEdit{number: edit.Volume, title: edit.Title, summary: edit.Summary, remove: edit.Remove}
+func (s PlanEdits) volumes() []planEdit {
+	edits := make([]planEdit, 0, len(s.AddVolumes)+len(s.EditVolumes))
+	for _, v := range s.EditVolumes {
+		edits = append(edits, planEdit{number: v.Volume, title: v.Title, summary: v.Summary})
 	}
-	return result
-}
-
-func arcEdits(edits []ArcEdit) []planEdit {
-	result := make([]planEdit, len(edits))
-	for i, edit := range edits {
-		result[i] = planEdit{number: edit.Arc, parent: edit.Volume, title: edit.Title, summary: edit.Summary, remove: edit.Remove}
+	for _, v := range s.AddVolumes {
+		edits = append(edits, planEdit{add: true, number: v.Volume, title: v.Title, summary: v.Summary})
 	}
-	return result
+	return edits
 }
 
-func chapterEdits(edits []ChapterEdit) []planEdit {
-	result := make([]planEdit, len(edits))
-	for i, edit := range edits {
-		result[i] = planEdit{number: edit.Chapter, parent: edit.Arc, title: edit.Title, summary: edit.Summary, turn: edit.Turn, threads: edit.Threads}
+func (s PlanEdits) arcs() []planEdit {
+	edits := make([]planEdit, 0, len(s.AddArcs)+len(s.EditArcs))
+	for _, v := range s.EditArcs {
+		edits = append(edits, planEdit{number: v.Arc, parent: v.Volume, title: v.Title, summary: v.Summary, finale: v.Finale})
 	}
-	return result
+	for _, v := range s.AddArcs {
+		edits = append(edits, planEdit{add: true, number: v.Arc, parent: v.Volume, title: v.Title, summary: v.Summary, finale: &v.Finale})
+	}
+	return edits
 }
 
-// plan 处理一种计划节点：已有序号就地修改，新序号必须紧接末尾连续编号，排在已有节点之后。
+func (s PlanEdits) chapters() []planEdit {
+	edits := make([]planEdit, 0, len(s.AddChapters)+len(s.EditChapters))
+	for _, v := range s.EditChapters {
+		edits = append(edits, planEdit{number: v.Chapter, parent: v.Arc, title: v.Title, summary: v.Summary, turn: v.Turn, threads: v.Threads})
+	}
+	for _, v := range s.AddChapters {
+		edits = append(edits, planEdit{add: true, number: v.Chapter, parent: v.Arc, title: v.Title, summary: v.Summary, turn: v.Turn, threads: v.Threads})
+	}
+	return edits
+}
+
+// plan 处理一种计划节点：修改按已有序号就地改，新增必须紧接末尾连续编号、给齐内容，排在
+// 已有节点之后。
 func (r *resolver) plan(kind, parentKind model.PlanNodeKind, edits []planEdit) error {
 	existing := r.story.ordered[kind]
-	slices.SortFunc(edits, func(left, right planEdit) int { return left.number - right.number })
+	slices.SortStableFunc(edits, func(left, right planEdit) int { return left.number - right.number })
 	order := 0
 	for _, node := range existing {
 		order = max(order, node.Order)
 	}
-	name := kindName(kind)
+	name, field := kindName(kind), planField[kind]
 	for i, edit := range edits {
 		if i > 0 && edits[i-1].number == edit.number {
 			return fmt.Errorf("第 %d 个%s提交了两次: %w", edit.number, name, model.ErrInvalid)
 		}
-		if edit.remove {
-			if err := r.remove(kind, edit.number); err != nil {
-				return err
-			}
-			continue
-		}
 		var node model.PlanNode
-		switch next := len(existing) + len(r.created[kind]) + 1; {
-		case edit.number >= 1 && edit.number <= len(existing):
+		next := len(existing) + len(r.created[kind]) + 1
+		switch {
+		case !edit.add && edit.number >= 1 && edit.number <= len(existing):
 			node = existing[edit.number-1]
 			node.Title, node.Summary, node.Turn = cmp.Or(edit.title, node.Title), cmp.Or(edit.summary, node.Summary), cmp.Or(edit.turn, node.Turn)
-		case edit.number == next:
-			if strings.TrimSpace(edit.title) == "" || strings.TrimSpace(edit.summary) == "" || (parentKind != "" && edit.parent == 0) {
-				return fmt.Errorf("新增的第 %d 个%s需要 title、summary 和所属的%s序号: %w", edit.number, name, kindName(parentKind), model.ErrInvalid)
-			}
-			if kind == model.PlanChapter && strings.TrimSpace(edit.turn) == "" {
-				return fmt.Errorf("新增的第 %d 章需要 turn：读完这一章，读者在它推进的长线上多知道了哪件具体的事，或局面变成了什么: %w", edit.number, model.ErrInvalid)
-			}
+		case !edit.add:
+			return fmt.Errorf("第 %d 个%s不存在，edit_%s 只改已有的（共 %d 个）；新增的写进 add_%s: %w",
+				edit.number, name, field, len(existing), field, model.ErrInvalid)
+		case edit.number != next:
+			return fmt.Errorf("add_%s 里的第 %d 个%s编号不对：已有 %d 个，新增的从第 %d 个起连续编号；改已有的用 edit_%s: %w",
+				field, edit.number, name, len(existing), next, field, model.ErrInvalid)
+		case strings.TrimSpace(edit.title) == "" || strings.TrimSpace(edit.summary) == "" || parentKind != "" && edit.parent == 0 ||
+			kind == model.PlanChapter && strings.TrimSpace(edit.turn) == "":
+			return fmt.Errorf("新增的第 %d 个%s要给齐 %s: %w", edit.number, name, newFields[kind], model.ErrInvalid)
+		default:
 			node = model.PlanNode{ID: r.ids.allocate(planPrefix(kind)), Kind: kind, Order: order + edit.number - len(existing), Title: edit.title, Summary: edit.summary, Turn: edit.turn}
 			r.created[kind] = append(r.created[kind], node.ID)
-		default:
-			return fmt.Errorf("第 %d 个%s不存在；已有 %d 个，新增的%s从第 %d 个起连续编号: %w",
-				edit.number, name, len(existing), name, next, model.ErrInvalid)
 		}
 		if edit.parent != 0 {
 			parent, err := r.planID(parentKind, edit.parent)
@@ -281,6 +331,9 @@ func (r *resolver) plan(kind, parentKind model.PlanNodeKind, edits []planEdit) e
 				return err
 			}
 			node.ParentID = parent
+		}
+		if edit.finale != nil {
+			node.Finale = *edit.finale
 		}
 		if edit.threads != nil {
 			threads, err := r.threadIDs(edit.number, edit.threads)
@@ -296,8 +349,8 @@ func (r *resolver) plan(kind, parentKind model.PlanNodeKind, edits []planEdit) e
 	return nil
 }
 
-// defineThreads 处理罗盘（D91）：终局与收官承诺随 compass 替换，篇幅上限只在给出时改；
-// 长线按短名定位，已有的改问题，新的分配 ID。罗盘在全部编辑之后写一次。
+// defineThreads 处理罗盘（D91、D98）：终局与走向给出才替换；长线按短名定位，已有的改问题，
+// 新的分配 ID。罗盘在全部编辑之后写一次。
 func (r *resolver) defineThreads(edit *CompassEdit, threads []ThreadEdit) error {
 	if edit == nil && len(threads) == 0 {
 		return nil
@@ -306,14 +359,10 @@ func (r *resolver) defineThreads(edit *CompassEdit, threads []ThreadEdit) error 
 		r.compass = new(model.Compass)
 	}
 	if edit != nil {
-		// 上限只为超过护栏而设（D96），护栏以内的数字就是预计篇幅，不收。
-		if edit.ScaleMax != 0 && edit.ScaleMax <= model.CompassAutonomyCeiling {
-			return fmt.Errorf("scale_max 只在故事需要超过 %d 章时给出，省略即可: %w", model.CompassAutonomyCeiling, model.ErrInvalid)
+		r.compass.Ending = cmp.Or(edit.Ending, r.compass.Ending)
+		if edit.Roadmap != nil {
+			r.compass.Roadmap = edit.Roadmap
 		}
-		if edit.ScaleMax != 0 {
-			r.compass.ScaleMax = edit.ScaleMax
-		}
-		r.compass.Ending, r.compass.Final = edit.Ending, edit.Final
 	}
 	seen := make(map[string]bool)
 	for _, thread := range threads {
@@ -367,8 +416,7 @@ func (r *resolver) compassEdited() bool {
 	if base == nil {
 		return r.compass != nil
 	}
-	return base.ScaleMax != r.compass.ScaleMax || base.Ending != r.compass.Ending || base.Final != r.compass.Final ||
-		!slices.Equal(base.Threads, r.compass.Threads)
+	return base.Ending != r.compass.Ending || !slices.Equal(base.Roadmap, r.compass.Roadmap) || !slices.Equal(base.Threads, r.compass.Threads)
 }
 
 // threadIDs 把一章推进的长线短名解析成罗盘里的 ID。
@@ -395,27 +443,16 @@ func (r *resolver) threadIDs(chapter int, names []string) ([]string, error) {
 	return ids, nil
 }
 
-// planID 按序号找计划节点：已有的与本次新增的。
-// remove 删去还没展开的卷或故事弧（D97）：故事提前到了终点，写不到它了。
-func (r *resolver) remove(kind model.PlanNodeKind, number int) error {
-	existing := r.story.ordered[kind]
-	if number < 1 || number > len(existing) {
-		return fmt.Errorf("要删去的第 %d 个%s不存在: %w", number, kindName(kind), model.ErrInvalid)
-	}
-	id := existing[number-1].ID
-	if slices.ContainsFunc(r.story.content.Plan, func(node model.PlanNode) bool { return node.ParentID == id }) {
-		return fmt.Errorf("第 %d 个%s下面已有节点，不能删去: %w", number, kindName(kind), model.ErrInvalid)
-	}
-	r.removed[id] = true
-	r.patches = append(r.patches, model.Patch{Document: model.DocumentRef{Kind: model.DocumentPlan, ID: id}, Operation: model.PatchDelete})
-	return nil
-}
+// planField 是卷弧章在提交里的字段名后缀，newFields 是新增时必填的字段。
+var (
+	planField = map[model.PlanNodeKind]string{model.PlanVolume: "volumes", model.PlanArc: "arcs", model.PlanChapter: "chapters"}
+	newFields = map[model.PlanNodeKind]string{model.PlanVolume: "title、summary", model.PlanArc: "volume、title、summary", model.PlanChapter: "arc、title、summary、turn"}
+)
 
+// planID 按序号找计划节点：已有的与本次新增的。
 func (r *resolver) planID(kind model.PlanNodeKind, number int) (string, error) {
 	existing := r.story.ordered[kind]
 	switch {
-	case number >= 1 && number <= len(existing) && r.removed[existing[number-1].ID]:
-		return "", fmt.Errorf("第 %d 个%s这次删去了，不能再挂节点: %w", number, kindName(kind), model.ErrInvalid)
 	case number >= 1 && number <= len(existing):
 		return existing[number-1].ID, nil
 	case number > len(existing) && number <= len(existing)+len(r.created[kind]):
@@ -555,9 +592,6 @@ func (r *resolver) facts(edits []FactEdit) error {
 		if !ok {
 			return fmt.Errorf("谓词「%s」必须以 event.、state.、relation.、rule. 或 foreshadow. 开头: %w", edit.Predicate, model.ErrInvalid)
 		}
-		if len(edit.Value) == 0 {
-			return fmt.Errorf("事实「%s」%s 缺少 value: %w", edit.Subject, edit.Predicate, model.ErrInvalid)
-		}
 		subject, err := r.subject(edit.Subject)
 		if err != nil {
 			return err
@@ -566,8 +600,35 @@ func (r *resolver) facts(edits []FactEdit) error {
 		if err != nil {
 			return err
 		}
-		fact := model.CanonFact{Kind: kind, SubjectID: subject, Predicate: edit.Predicate, Value: edit.Value, Resolved: edit.Resolved}
 		previous, exists := r.story.fact(subject, edit.Predicate, source)
+		switch edit.Action {
+		case "keep", "remove":
+			if len(edit.Value) != 0 || edit.EffectiveChapter != 0 || edit.Resolved {
+				return fmt.Errorf("事实「%s」%s 的 %s 操作只需主体和谓词，改值请用 set: %w", edit.Subject, edit.Predicate, edit.Action, model.ErrInvalid)
+			}
+			if !exists {
+				return fmt.Errorf("没有这条事实：「%s」%s；%s: %w", edit.Subject, edit.Predicate, r.story.namesake(edit.Predicate), model.ErrInvalid)
+			}
+			if err := r.touch(previous, edit.Subject); err != nil {
+				return err
+			}
+			if edit.Action == "remove" {
+				r.patches = append(r.patches, model.Patch{Document: model.DocumentRef{Kind: model.DocumentCanon, ID: previous.ID}, Operation: model.PatchDelete})
+			} else {
+				previous.PreviousValue = previous.Value
+				if err := r.put(model.DocumentCanon, previous.ID, previous); err != nil {
+					return err
+				}
+			}
+			continue
+		case "", "set":
+			if len(edit.Value) == 0 {
+				return fmt.Errorf("事实「%s」%s 缺少 value: %w", edit.Subject, edit.Predicate, model.ErrInvalid)
+			}
+		default:
+			return fmt.Errorf("事实「%s」%s 不支持操作 %q，仅支持 set、keep 或 remove: %w", edit.Subject, edit.Predicate, edit.Action, model.ErrInvalid)
+		}
+		fact := model.CanonFact{Kind: kind, SubjectID: subject, Predicate: edit.Predicate, Value: edit.Value, Resolved: edit.Resolved}
 		if exists && r.direct && edit.Chapter == 0 {
 			source = previous.SourceChapterID
 		}
@@ -596,41 +657,16 @@ func (r *resolver) facts(edits []FactEdit) error {
 	return nil
 }
 
-// references 处理确认（原样重申报）与删除。
-func (r *resolver) references(refs []FactRef, confirm bool) error {
-	for _, ref := range refs {
-		subject, err := r.subject(ref.Subject)
-		if err != nil {
-			return err
-		}
-		source, err := r.source(ref.Chapter)
-		if err != nil {
-			return err
-		}
-		fact, exists := r.story.fact(subject, ref.Predicate, source)
-		if !exists {
-			return fmt.Errorf("没有这条事实：「%s」%s；%s: %w", ref.Subject, ref.Predicate, r.story.namesake(ref.Predicate), model.ErrInvalid)
-		}
-		if err := r.touch(fact, ref.Subject); err != nil {
-			return err
-		}
-		if !confirm {
-			r.patches = append(r.patches, model.Patch{Document: model.DocumentRef{Kind: model.DocumentCanon, ID: fact.ID}, Operation: model.PatchDelete})
-			continue
-		}
-		fact.PreviousValue = fact.Value
-		if err := r.put(model.DocumentCanon, fact.ID, fact); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (r *resolver) touch(fact model.CanonFact, subject string) error {
-	if r.touched[fact.ID] {
-		return fmt.Errorf("事实「%s」%s 在一次提交里只能出现一次（facts、confirm_facts、remove_facts 合计，改名后新旧名字指同一个）；"+
+	key := keyOf(fact)
+	if r.touched[key] {
+		if len(r.scope) == 1 {
+			n := r.chapterNumber(r.scope[0])
+			return fmt.Errorf("事实「%s」%s 在一次提交里只能出现一次。请将第 %d 章同一结果的描述合并为一个 value，独立事件使用不同谓词。仅修正 facts 后重新提交，effective_chapter 只表示生效时间: %w", subject, fact.Predicate, n, model.ErrInvalid)
+		}
+		return fmt.Errorf("事实「%s」%s 在一次提交里只能出现一次（改名后新旧名字指同一个）；"+
 			"同一章里同一主体的同一谓词只记一条，要改它的值就只在 facts 里给新值: %w", subject, fact.Predicate, model.ErrInvalid)
 	}
-	r.touched[fact.ID] = true
+	r.touched[key] = true
 	return nil
 }

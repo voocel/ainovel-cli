@@ -10,8 +10,7 @@ import (
 	"github.com/voocel/ainovel-cli/internal/infra/capability/prompt"
 )
 
-// Three identical submission failures allow two corrections before escalating.
-// Successful reads/writes do not reset this counter; successful submission does.
+// 相同的提交或写稿错误连续出现三次时停止。读取工作区不算修正。
 func submissionGuard(cancel context.CancelCauseFunc) agentcore.ToolMiddleware {
 	type failure struct {
 		message string
@@ -21,13 +20,22 @@ func submissionGuard(cancel context.CancelCauseFunc) agentcore.ToolMiddleware {
 	var mu sync.Mutex
 	return func(ctx context.Context, call agentcore.ToolCall, next agentcore.ToolFunc) (agentcore.Result, error) {
 		result, err := next(ctx, call)
-		if err != nil || call.Name != prompt.ToolProposalSubmit && call.Name != prompt.ToolVerdictSubmit {
+		if err != nil {
+			return result, err
+		}
+		switch call.Name {
+		case prompt.ToolProposalSubmit, prompt.ToolVerdictSubmit, prompt.ToolWorkspaceReplaceBlock, prompt.ToolWorkspacePutChapter:
+		default:
 			return result, err
 		}
 		mu.Lock()
 		defer mu.Unlock()
 		if !result.IsError {
 			delete(failures, call.Name)
+			if call.Name == prompt.ToolWorkspacePutChapter || call.Name == prompt.ToolWorkspaceReplaceBlock {
+				delete(failures, prompt.ToolWorkspacePutChapter)
+				delete(failures, prompt.ToolWorkspaceReplaceBlock)
+			}
 			return result, nil
 		}
 		message := result.Text()

@@ -197,7 +197,7 @@ func (m model) composerSection(c *pageColumn) homePicker {
 // composing 是焦点在新故事框里：故事输入或底行的选项。
 func (h homeState) composing() bool {
 	switch h.focus {
-	case focusPremise, focusLength, focusApproval, focusSettings:
+	case focusPremise, focusLength, focusApproval, focusSettings, focusPacks:
 		return true
 	}
 	return false
@@ -215,10 +215,15 @@ func (h homeState) chips() []composerChip {
 	if filled := h.filledSettings(); len(filled) > 0 {
 		settings = fmt.Sprintf("已填 %d 项", len(filled))
 	}
+	packs := "默认"
+	if h.packs != nil {
+		packs = fmt.Sprintf("%d 个", len(h.packs))
+	}
 	return []composerChip{
 		{focusLength, "篇幅", length[h.choice(focusLength)], "▾"},
 		{focusApproval, "推进", workbench.ApprovalLabel(h.approval), "▾"},
 		{focusSettings, "设定", settings, "›"},
+		{focusPacks, "创作包", packs, "›"},
 	}
 }
 
@@ -259,6 +264,11 @@ func (h homeState) composerNote() string {
 	case focusLength, focusApproval:
 		_, notes := h.choices(h.focus)
 		return benchTheme.Text.Render(notes[h.choice(h.focus)])
+	case focusPacks:
+		if h.packs == nil {
+			return benchTheme.Text.Render("默认启用通用小说包，可选推荐组合或自己搭配")
+		}
+		return benchTheme.Text.Render(packOrder(h.packs))
 	case focusSettings:
 		return benchTheme.Text.Render(settingsNote(h.filledSettings()))
 	}
@@ -572,6 +582,7 @@ func (m model) homeHint() string {
 		focusPremise:  "Enter 开始创作 · Tab 下一项",
 		focusLength:   "←→ 切换 · ↓ 展开 · 敲数字固定章数 · Enter 开始创作 · Tab 下一项",
 		focusApproval: "←→ 切换 · ↓ 展开 · Enter 开始创作 · Tab 下一项",
+		focusPacks:    "Enter 选择创作包 · Tab 下一项",
 		focusSettings: "Enter 填写更多设定 · Tab 下一项",
 		focusLibrary:  "↑↓ 选择 · Enter 或双击打开 · / 搜索 · d 删除",
 		focusSearch:   "Enter 搜索作品 · Tab 下一项",

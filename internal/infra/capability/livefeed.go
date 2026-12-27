@@ -76,24 +76,26 @@ func streamSpecs(task model.TaskInput) map[string]streamSpec {
 		prompt.ToolProposalSubmit: {items: []itemTap{
 			{tapPath{"compass"}, sectionOutline, compassLine},
 			{tapPath{"threads", ""}, sectionOutline, decoded(threadLine)},
-			{tapPath{"volumes", ""}, sectionOutline, decoded(func(v narrative.VolumeEdit) string {
-				return outlineLine(fmt.Sprintf("第 %d 卷", v.Volume), v.Title, v.Summary)
+			{tapPath{"add_volumes", ""}, sectionOutline, decoded(func(v narrative.NewVolume) string {
+				return volumeLine(v.Volume, v.Title, v.Summary)
 			})},
-			{tapPath{"arcs", ""}, sectionOutline, decoded(func(v narrative.ArcEdit) string {
-				return outlineLine(fmt.Sprintf("第 %d 个故事弧", v.Arc), v.Title, v.Summary)
+			{tapPath{"edit_volumes", ""}, sectionOutline, decoded(func(v narrative.VolumeRevision) string {
+				return volumeLine(v.Volume, v.Title, v.Summary)
 			})},
-			{tapPath{"chapters", ""}, sectionOutline, decoded(func(v narrative.ChapterEdit) string {
-				line := outlineLine(fmt.Sprintf("第 %d 章", v.Chapter), v.Title, v.Summary)
-				if len(v.Threads) > 0 {
-					line += "（推进：" + strings.Join(v.Threads, "、") + "）"
-				}
-				return line
+			{tapPath{"add_arcs", ""}, sectionOutline, decoded(func(v narrative.NewArc) string {
+				return arcLine(v.Arc, v.Title, v.Summary, v.Finale)
+			})},
+			{tapPath{"edit_arcs", ""}, sectionOutline, decoded(func(v narrative.ArcRevision) string {
+				return arcLine(v.Arc, v.Title, v.Summary, v.Finale != nil && *v.Finale)
+			})},
+			{tapPath{"add_chapters", ""}, sectionOutline, decoded(func(v narrative.NewChapter) string {
+				return chapterLine(v.Chapter, v.Title, v.Summary, v.Threads)
+			})},
+			{tapPath{"edit_chapters", ""}, sectionOutline, decoded(func(v narrative.ChapterRevision) string {
+				return chapterLine(v.Chapter, v.Title, v.Summary, v.Threads)
 			})},
 			{tapPath{"entities", ""}, sectionCanon, decoded(entityLine)},
 			{tapPath{"facts", ""}, sectionCanon, decoded(factLine)},
-			{tapPath{"remove_facts", ""}, sectionCanon, decoded(func(v narrative.FactRef) string {
-				return "删除" + factRefLabel(v.Subject, v.Predicate, v.Chapter)
-			})},
 		}},
 		prompt.ToolWorkspacePutReview: {items: []itemTap{
 			{tapPath{"findings", ""}, sectionReview, decoded(findingLine)},
@@ -116,6 +118,26 @@ func decoded[T any](line func(T) string) func([]byte) (string, bool) {
 		text := line(value)
 		return text, text != ""
 	}
+}
+
+func volumeLine(number int, title, summary string) string {
+	return outlineLine(fmt.Sprintf("第 %d 卷", number), title, summary)
+}
+
+func arcLine(number int, title, summary string, finale bool) string {
+	head := fmt.Sprintf("第 %d 个故事弧", number)
+	if finale {
+		head += "（终章）"
+	}
+	return outlineLine(head, title, summary)
+}
+
+func chapterLine(number int, title, summary string, threads []string) string {
+	line := outlineLine(fmt.Sprintf("第 %d 章", number), title, summary)
+	if len(threads) > 0 {
+		line += "（推进：" + strings.Join(threads, "、") + "）"
+	}
+	return line
 }
 
 func outlineLine(head, title, summary string) string {
@@ -152,11 +174,8 @@ func compassLine(raw []byte) (string, bool) {
 	if ending := flat(compass.Ending); ending != "" {
 		parts = append(parts, "终局："+ending)
 	}
-	if compass.ScaleMax > 0 {
-		parts = append(parts, fmt.Sprintf("上限 %d 章", compass.ScaleMax))
-	}
-	if compass.Final > 0 {
-		parts = append(parts, fmt.Sprintf("收官 %d 章", compass.Final))
+	if len(compass.Roadmap) > 0 {
+		parts = append(parts, "走向："+flat(strings.Join(compass.Roadmap, "；")))
 	}
 	if len(parts) == 0 {
 		return "", false
@@ -177,8 +196,11 @@ func entityLine(v narrative.EntityEdit) string {
 
 // factLine 与待确认稿的设定同一写法：「主体」谓词：内容；按章归属的事实附来源章。
 func factLine(v narrative.FactEdit) string {
-	if v.Subject == "" || v.Predicate == "" {
+	if v.Subject == "" || v.Predicate == "" || v.Action == "keep" {
 		return ""
+	}
+	if v.Action == "remove" {
+		return "删除" + factRefLabel(v.Subject, v.Predicate, v.Chapter)
 	}
 	var value string
 	if json.Unmarshal(v.Value, &value) != nil {

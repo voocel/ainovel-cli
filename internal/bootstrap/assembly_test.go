@@ -64,7 +64,15 @@ func TestEveryOperationKindIsAssembled(t *testing.T) {
 		if _, err := prompt.BuiltinCapability(spec.Kind); err != nil {
 			t.Fatalf("kind %s has no capability: %v", spec.Kind, err)
 		}
-		if _, err := derive.BuildModelView(content, spec.Kind, task); err != nil {
+		_, layered, err := derive.EpochArc(content, spec.Kind, task)
+		if err != nil {
+			t.Fatalf("kind %s epoch arc: %v", spec.Kind, err)
+		}
+		var epoch *derive.Epoch
+		if layered {
+			epoch = &derive.Epoch{Base: content}
+		}
+		if _, err := derive.WithContext(model.PackContext{}).BuildModelView(content, epoch, spec.Kind, task); err != nil {
 			t.Fatalf("kind %s has no model view contract: %v", spec.Kind, err)
 		}
 	}

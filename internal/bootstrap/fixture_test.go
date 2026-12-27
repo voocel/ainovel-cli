@@ -68,7 +68,7 @@ func runQuickID(runID string, parts ...string) string { return runID + ":" + str
 
 // planID 是首次规划的槽位 ID：编码篇幅输入（D67），首次规划时还没有罗盘。
 func planID(runID string, fixed int) string {
-	return runQuickID(runID, "plan", fmt.Sprintf("f%d:s0:e0", fixed))
+	return runQuickID(runID, "plan", fmt.Sprintf("f%d", fixed))
 }
 
 // reviewAt 报告任务是否为本轮在 revision 上派发的审阅：审阅 ID 还含窗口与要求摘要（D62），

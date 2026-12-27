@@ -19,6 +19,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/voocel/ainovel-cli/internal/app/binding"
 	"github.com/voocel/ainovel-cli/internal/app/chief"
+	projectdoc "github.com/voocel/ainovel-cli/internal/app/project"
 	"github.com/voocel/ainovel-cli/internal/app/workbench"
 	domainmodel "github.com/voocel/ainovel-cli/internal/domain/model"
 	"github.com/voocel/ainovel-cli/internal/domain/narrative"
@@ -584,7 +585,7 @@ func TestCommandPaletteFiltersJumpsAndRejectsUnknown(t *testing.T) {
 	m := studioModel(t, 150, 40)
 	closed := m.benchLayout()
 	m = typeText(t, m, "/")
-	requireContains(t, frame(m), "命令 · 回车执行，支持唯一前缀", "/export <路径>", "/model [角色]", "/help")
+	requireContains(t, frame(m), "命令 · 回车执行，支持唯一前缀", "/export <路径>", "/pack [操作]", "/model [角色]", "/help")
 	// 面板是浮在底栏分隔线正上方的方框：内容对齐输入的文字，其他区域几何不变。
 	l := m.benchLayout()
 	rows := strings.Split(frame(m), "\n")
@@ -1114,4 +1115,111 @@ func TestInputViewScrollsByDisplayWidth(t *testing.T) {
 	if _, cursor := placeCaret(inputView(input, 80)); cursor != nil {
 		t.Fatal("a blurred input places no caret")
 	}
+}
+
+func TestWorkbenchPackCommands(t *testing.T) {
+	m := studioModel(t, 140, 40)
+	if _, err := m.api.Projects.CreateProject(m.ctx, projectdoc.CreateProjectCommand{
+		ProjectID: m.bench.projectID, UserID: m.deps.UserID, ChangeID: "create", Reason: "新书", CreatedAt: time.Now().UTC(),
+		Draft: projectdoc.ProjectDraft{Intent: domainmodel.Intent{Premise: "亡者来信"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run := func(command string) packDoneMsg {
+		t.Helper()
+		_, cmd := m.runCommand(command)
+		got := cmd().(packDoneMsg)
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		return got
+	}
+	run("pack install ../../../examples/packs/clue-craft")
+	run("pack use official clue-craft@1")
+	requireContains(t, run("pack list").body, "official@1 → clue-craft@1", "线索与误读")
+	run("pack clear")
+	requireContains(t, run("pack list").body, "未绑定", "clue-craft@1")
+}
+
+func TestChooseNewBookPacks(t *testing.T) {
+	deps, _ := newTestDeps(t, true)
+	m := newModel(t.Context(), deps)
+	open := func() {
+		m = tabTo(t, m, focusPacks)
+		next, cmd := press(t, m, tea.KeyEnter)
+		loaded, _ := next.Update(cmd())
+		m = loaded.(model)
+		requireContains(t, frame(m), "推荐组合", "悬疑短剧", "玄幻修仙")
+	}
+	open()
+	m, _ = press(t, m, 'b')
+	m, _ = press(t, m, '3')
+	m, _ = press(t, m, 't')
+	requireContains(t, frame(m), "试写基准 A  official", "调用两次")
+	if packOrder(m.packs.base) != "official" {
+		t.Fatal("base changed with selection")
+	}
+	target := m.packs.input
+	m, clip := pressKey(t, m, tea.KeyPressMsg{Code: 'v', Mod: tea.ModCtrl})
+	if clip == nil {
+		t.Fatal("missing clipboard command")
+	}
+	// 用已知文本投递异步消息，测试不读取系统剪贴板。
+	reply := packInputMsg{target: target, msg: tea.PasteMsg{Content: "雨夜渡口"}}
+	next, _ := m.Update(reply)
+	m = next.(model)
+	if target.Value() != "雨夜渡口" {
+		t.Fatalf("paste: %q", target.Value())
+	}
+	m, _ = press(t, m, tea.KeyEsc)
+	m, _ = press(t, m, 't')
+	next, _ = m.Update(reply)
+	m = next.(model)
+	if m.packs.input.Value() != "" {
+		t.Fatal("stale paste entered a new trial")
+	}
+	m, _ = press(t, m, tea.KeyEsc)
+	m, _ = press(t, m, tea.KeyRight)
+	m, _ = press(t, m, tea.KeyEnter)
+	if got := packOrder(m.home.packs); got != "official-drama → official → official-mystery → official-pace" {
+		t.Fatalf("unexpected order: %s", got)
+	}
+	open()
+	m, _ = press(t, m, '0')
+	m, _ = press(t, m, tea.KeyEsc)
+	if len(m.home.packs) != 4 {
+		t.Fatal("cancel changed selection")
+	}
+	open()
+	m, _ = press(t, m, '0')
+	m, _ = press(t, m, tea.KeyEnter)
+	if m.home.packs == nil || len(m.home.packs) != 0 {
+		t.Fatal("explicit empty reverted to default")
+	}
+	open()
+	m, _ = press(t, m, 'a')
+	requireContains(t, frame(m), "AI 制包", "全部内容发送给编辑模型", "新目录")
+	m = typeText(t, m, "以动作呈现心理变化")
+	m, _ = press(t, m, tea.KeyTab)
+	m, _ = press(t, m, tea.KeyTab)
+	m, cmd := press(t, m, tea.KeyEnter)
+	if cmd != nil {
+		t.Fatal("missing directory should not start generation")
+	}
+	requireContains(t, frame(m), "请填写新目录")
+	path := filepath.Join(t.TempDir(), "book.txt")
+	if err := os.WriteFile(path, []byte("第一章 夜\n风起。\n第二章 晨\n风停。"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, _ = pressKey(t, m, tea.KeyPressMsg{Code: 'b', Mod: tea.ModCtrl})
+	m.packs.form.fields[1].SetValue(path)
+	m.packs.form.fields[2].SetValue("my-craft")
+	m, cmd = press(t, m, tea.KeyEnter)
+	loaded, _ := m.Update(cmd())
+	m = loaded.(model)
+	requireContains(t, frame(m), "确认逐段发送", "2 个标题", "模型 4 次")
+	m, _ = press(t, m, tea.KeyEsc)
+	requireContains(t, frame(m), "Enter 本地扫描")
+	m, _ = press(t, m, tea.KeyEsc)
+	requireContains(t, frame(m), "推荐组合")
 }

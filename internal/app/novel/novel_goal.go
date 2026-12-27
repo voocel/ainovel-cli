@@ -126,12 +126,12 @@ func (Policy) next(project projectdoc.Snapshot, run model.CreationRun, evidence 
 		if unwritten {
 			through = ledger.reviewedThrough(next)
 		}
-		// AI 定的收官不得让用户要求落空（D63）：固定篇幅是用户自己划的边界，AI 的收官
-		// 承诺不是——作用域落在全书之外的要求交给用户裁决，而不是静默跳过后完成。
+		// AI 的收官不得让用户要求落空（D63、D98）：固定篇幅是用户自己划的边界，AI 的收官
+		// 不是——作用域落在全书之外的要求交给用户裁决，而不是静默跳过后完成。
 		if length.Fixed == 0 && len(ledger.dropped) > 0 {
 			directive := ledger.dropped[0]
 			return creation.Step{Wait: fmt.Sprintf(
-				"AI 承诺全书 %d 章收官，要求「%s」（作用域：%s）因此落空；请退役或调整这条要求，或固定更长的篇幅",
+				"AI 让全书在第 %d 章收官，要求「%s」（作用域：%s）因此落空；请退役或调整这条要求，或让 AI 续写、固定更长的篇幅",
 				length.Final, directive.Text, storyOf(project).DescribeScope(directive),
 			)}, "", nil
 		}
@@ -164,12 +164,12 @@ func (Policy) next(project projectdoc.Snapshot, run model.CreationRun, evidence 
 			}
 			return creation.Step{Done: fmt.Sprintf("全书 %d 章完成并通过审阅", length.Final)}, "", nil
 		case next.write != nil:
-			work = writeWork(project, run, *next.write)
+			work = writeWork(project, run, *next.write, ThreadEvidence(project, ledger.current))
 		case next.covered == 0:
 			// 首次规划就要为用户已经提的要求安排落点：开书时给的大纲、蓝图等确认时提的要求。
 			work = planWork(run, length, ledger.pending(0))
 		default:
-			work = extendWork(run, length, ledger, next.covered)
+			work = extendWork(run, length, ledger, next.covered, ThreadEvidence(project, ledger.current))
 		}
 	}
 	return creation.Step{Work: &work}, "", nil
@@ -193,7 +193,7 @@ func (l reviewLedger) reviewedThrough(next upcoming) int {
 	return next.covered
 }
 
-// nextUpcoming 是还要规划或写的下一件事；全书章数已知（用户固定或收官承诺）、蓝图恰好
+// nextUpcoming 是还要规划或写的下一件事；全书章数已知（用户固定或已收官）、蓝图恰好
 // 覆盖它且每章都有正文时没有（ok=false）。队列为空不等于完成，完成还要审阅（D29/D63）。
 func nextUpcoming(project projectdoc.Snapshot, length Length) (upcoming, bool) {
 	plans := model.ChapterPlansInOrder(project.Plan)
@@ -369,17 +369,17 @@ func manuscriptsByPlanNode(manuscript []model.ManuscriptChapter) map[string]mode
 }
 
 // 以下把推导出的缺口装配成要驱动的 Operation：槽位 ID、种类、类型化输入与各落点文案。
-// 规划任务的 ID 带上篇幅输入：篇幅或罗盘变化后是新任务，不复用旧输入（D63）。
+// 规划任务的 ID 带上篇幅输入：固定章数变化后是新任务，不复用旧输入（D63）。
 
 func planWork(run model.CreationRun, length Length, pending []string) creation.WorkItem {
 	return creation.WorkItem{
 		ID: runQuickID(run.ID, "plan", length.inputID()), Kind: model.OperationDevelopPlan,
 		Input: model.DevelopPlanInput{
 			FixedChapters: length.Fixed, PendingRequirements: pending,
-			Goal: "设计可直接用于连续创作的卷、故事弧与章节大纲：卷一直搭到终局，每卷是故事的一个大阶段，写明这一阶段的处境与冲突，后面的卷写到时按已发生的故事修订；故事弧只搭第一卷的骨架，终局方向写进罗盘；立起长线（threads）：全书在追问、终局要回答的几个问题；这次只为第一个故事弧展开章节，这一弧多少章由你按故事走向决定，每章挂在所属故事弧下，用 threads 标明它推进哪几条长线，用 turn 写明它的转折；为 pending_requirements 中的要求安排落点，指明了章的就落在那几章；" + length.planningGoal(),
+			Goal: "设计开篇：故事罗盘写下终局方向（ending）、长线（threads：全书在追问、终局要回答的几个问题）与走向（roadmap：开篇之后的故事弧与后面的大阶段，各写明处境与冲突，按先后排列；它是方向，写到时按已发生的故事修订）；蓝图只放这次要写的：第一卷、它的第一个故事弧与这一弧的全部章节，这一弧多少章由你按故事走向决定，每章用 threads 标明它推进哪几条长线，用 turn 写明它的转折；为 pending_requirements 中的要求安排落点，指明了章的就落在那几章；" + length.planningGoal(),
 		},
 		Reasons: creation.WorkReasons{
-			Start:   "规划故事蓝图：搭起卷与故事弧，展开第一个故事弧的章节",
+			Start:   "规划开篇：定下终局方向与走向，展开第一个故事弧的章节",
 			Done:    "故事蓝图已生效",
 			Waiting: "故事蓝图已拟好，等你确认后继续",
 			Failure: "故事蓝图这次没能完成",
@@ -390,9 +390,9 @@ func planWork(run model.CreationRun, length Length, pending []string) creation.W
 
 // extendWork 是先审后扩（§6.3）：窗口意见与待兑现要求随扩窗输入进入下一段规划；扩窗以覆盖
 // 末章的裁定为基线（D51），裁定失效则扩窗任务失效。已覆盖的末章作为全书结局写成时是续写（D63）。
-func extendWork(run model.CreationRun, length Length, ledger reviewLedger, covered int) creation.WorkItem {
+func extendWork(run model.CreationRun, length Length, ledger reviewLedger, covered int, threads model.ThreadEvidence) creation.WorkItem {
 	concluded := ledger.concluded(covered)
-	goal := "展开下一个故事弧的章节：已有章节保持不变，只在末尾追加并挂在所属故事弧下；下一弧已有骨架就按已发生的故事修订后展开，没有就新建：当前卷的阶段讲完了才进入下一卷，并按已发生的故事修订它（没有下一卷就新增）；这一弧多少章由你按故事走向决定；结合审阅意见调整后续走向，为 pending_requirements 中尚未兑现的要求安排落点；对照罗盘里各条长线停了几章（quiet）与下一次的安排（next）规划这一弧，新章用 threads 标明推进的长线、用 turn 写明转折，答案落在哪一章就给那条长线写上 answer，故事里出现新的长线就立起来；已有人物与事物的状态随章节正文记录，规划不改写；" + length.planningGoal()
+	goal := "展开下一个故事弧：已有章节保持不变，只在末尾追加；参照罗盘的走向（roadmap），按已发生的故事决定这一弧写什么，接在当前卷里，当前卷的阶段讲完了才开新卷，新开的卷与故事弧这次就写出它们的章节；这一弧多少章由你按故事走向决定；结合审阅意见调整后续走向，为 pending_requirements 中尚未兑现的要求安排落点；对照罗盘里各条长线停了几章（quiet）与下一次的安排（next）规划这一弧，新章用 threads 标明推进的长线、用 turn 写明转折，答案落在哪一章就给那条长线写上 answer，故事里出现新的长线就立起来；随后修订 roadmap：去掉这次展开的部分，按已发生的故事改写后面的走向；已有人物与事物的状态随章节正文记录，规划不改写；" + length.planningGoal()
 	parts := []string{"plan", "extend", strconv.Itoa(covered), length.inputID()}
 	start := fmt.Sprintf("扩展蓝图：前 %d 章已审完，展开下一个故事弧", covered)
 	if concluded {
@@ -403,6 +403,7 @@ func extendWork(run model.CreationRun, length Length, ledger reviewLedger, cover
 	return creation.WorkItem{
 		ID: runQuickID(run.ID, parts...), Kind: model.OperationRevisePlan,
 		Input: model.RevisePlanInput{
+			Threads:       threads,
 			FixedChapters: length.Fixed, ExistingChapters: covered,
 			ReviewNotes: ledger.notes(covered), PendingRequirements: ledger.pending(covered),
 			Basis: ledger.current[ledger.chapters[covered-1].ID].Verdict.Basis, Goal: goal,
@@ -410,19 +411,20 @@ func extendWork(run model.CreationRun, length Length, ledger reviewLedger, cover
 		Reasons: creation.WorkReasons{
 			Start:   start,
 			Done:    "后续章节的蓝图已生效",
-			Waiting: "后续章节的蓝图已拟好（可能含篇幅上限调整），等你确认后继续",
+			Waiting: "后续章节的蓝图已拟好，等你确认后继续",
 			Failure: "后续章节的蓝图这次没能扩展完成",
 			Stuck:   "蓝图扩展任务已结束但章节数没有增加，需要人工检查规划",
 		},
 	}
 }
 
-func writeWork(project projectdoc.Snapshot, run model.CreationRun, chapter chapterSlot) creation.WorkItem {
+func writeWork(project projectdoc.Snapshot, run model.CreationRun, chapter chapterSlot, threads model.ThreadEvidence) creation.WorkItem {
 	return creation.WorkItem{
 		ID: runQuickID(run.ID, "chapter", chapter.plan.ID), Kind: model.OperationWriteChapter,
 		Input: model.WriteChapterInput{
+			Threads:       threads,
 			ChapterPlanID: chapter.plan.ID, Directives: chapter.directives(project), Basis: chapter.basis(project),
-			Goal: "完成本章工作稿，连同本章的事实变化提交候选；严格满足 directives 列出的每条创作要求（用户原话），字数约束按 constraints 执行",
+			Goal: "按 directives 中的用户要求写本章，字数按 constraints 执行。一个自然段一个 block，分别编号，先看实测字数再按段修改。达到区间后连同事实变化提交候选。",
 		},
 		Reasons: creation.WorkReasons{
 			Start:   "写" + chapter.label(),
@@ -488,7 +490,7 @@ func canonWork(run model.CreationRun, gap CanonGap) creation.WorkItem {
 		ID: runQuickID(run.ID, "canon", gap.ChapterID, "r"+strconv.FormatInt(int64(gap.Revision), 10)), Kind: model.OperationReviseCanon,
 		Input: model.ReviseCanonInput{
 			ChapterID: gap.ChapterID, FactIDs: gap.Pending, Reason: reason,
-			Goal: "对照本章正文逐条核验 pending_facts 列出的事实：原样确认、更新或删除，并补记正文里新出现的关键事实；只提交事实（facts、confirm_facts、remove_facts），来源章就是本章",
+			Goal: "对照本章正文逐条核验 pending_facts 列出的事实，每条在 facts 中选择 keep、set 或 remove，并补记正文里新出现的关键事实，来源章就是本章",
 		},
 		Reasons: creation.WorkReasons{
 			Start:   start,
@@ -513,7 +515,7 @@ func reviewWork(project projectdoc.Snapshot, run model.CreationRun, ledger revie
 		return !slices.ContainsFunc(requirements, func(r model.Requirement) bool { return r.ID == id })
 	})
 	goal := "审阅本窗口正文：检查与上一章的衔接、窗口内的连续性与 Intent 方向，产出结构化裁定与发现；上一章正文只用于衔接检查，不在审阅范围；" +
-		"每条 blocking 都由重写它所在的那一章来解决"
+		"每条 blocking 都由重写它所在的那一章来解决。字数看各章 words 实测值，合规的项只在 checks 判 satisfied，禁止记入 findings。仅 require_quote 项判 satisfied 时在 quote 逐字摘录正文的连续短句，在 note 解释依据。指定章的答案必须引用该章"
 	if len(step.reviewed) > 0 {
 		goal += "；reviewed 列出的章上一轮已审且正文未变，只作上下文：不再对它们记 blocking（违反 requirements 除外，但 satisfied 列出的要求上一轮已判满足，不再借它们阻塞），其中的问题记为 note；改动章与它们之间的矛盾记在改动章上"
 	}
@@ -522,6 +524,12 @@ func reviewWork(project projectdoc.Snapshot, run model.CreationRun, ledger revie
 	}
 	if len(requirements) > 0 {
 		goal += "；逐项核验 requirements：已兑现为 satisfied，被违反为 violated 并用阻塞发现链接，仅凭本窗口正文还无法判断为 pending；settle 为 true 的项必须给出 satisfied 或 violated"
+		if slices.ContainsFunc(requirements, func(r model.Requirement) bool { return r.AnswerChapterID != "" }) {
+			goal += "；长线作答要在指定章找到答案，只提起问题或预告答案不算，缺失时把阻塞意见落在指定章"
+		}
+		if slices.ContainsFunc(requirements, func(r model.Requirement) bool { return r.Observation }) {
+			goal += "；observation 只核对指定章的正文，确有进展填 satisfied，未推进或证据不足填 pending，不得填 violated。章纲的安排本身不算证据"
+		}
 	}
 	input := model.ReviewRangeInput{
 		ChapterIDs: step.review, Requirements: requirements, Reviewed: step.reviewed, Satisfied: satisfied, PriorFindings: step.prior,
@@ -549,4 +557,11 @@ func reviewWork(project projectdoc.Snapshot, run model.CreationRun, ledger revie
 			Stuck:   "审阅已结束但窗口仍未通过或要求仍未兑现，需要人工检查",
 		},
 	}, nil
+}
+
+func premiseCheck(premise string) model.Requirement {
+	return model.Requirement{
+		ID: intentRequirementID("premise", 0, premise), Settle: true, RequireQuote: true,
+		Text: "只核验未被其他核验项覆盖的用户原话，如人物关系、视角、事件因果。已单列的时序、长线等只在对应项判定和挂 blocking，不能在本项重复判错。其余约定本窗口到期未兑现或提前泄露则判 violated，未到期且未泄露无需提前兑现。遵从用户后续调整，字数由宿主校验。",
+	}
 }

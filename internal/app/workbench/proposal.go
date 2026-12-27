@@ -103,6 +103,12 @@ func proposalView(project projectdoc.Snapshot, patches []model.Patch) (ProposalV
 	if len(nodes) > 0 {
 		view.Summary = append(view.Summary, "新增 "+strings.Join(nodes, " · "))
 	}
+	switch before, after := base.Closed(), next.Closed(); {
+	case after && !before:
+		view.Summary = append(view.Summary, fmt.Sprintf("收官：全书 %d 章", next.Totals().Chapters))
+	case before && !after:
+		view.Summary = append(view.Summary, "撤回收官")
+	}
 	summary("修订大纲 %d 处", revisedPlans)
 	summary("新增人物地点 %d 个", addedEntities)
 	summary("修订人物地点 %d 个", revisedEntities)
@@ -163,7 +169,11 @@ func changeLine(project projectdoc.Snapshot, base, next *narrative.Story, patch 
 		}
 		before, existed := model.IndexPlan(project.Plan)[node.ID]
 		if !existed {
-			return "新增" + next.PlanLabel(node.ID), nil
+			line := "新增" + next.PlanLabel(node.ID)
+			if node.Finale {
+				line += "，定为终章弧"
+			}
+			return line, nil
 		}
 		var parts []string
 		if node.Title != before.Title {
@@ -174,6 +184,12 @@ func changeLine(project projectdoc.Snapshot, base, next *narrative.Story, patch 
 		}
 		if node.ParentID != before.ParentID {
 			parts = append(parts, "移到"+next.PlanLabel(node.ParentID)+"下")
+		}
+		switch {
+		case node.Finale && !before.Finale:
+			parts = append(parts, "定为终章弧")
+		case before.Finale && !node.Finale:
+			parts = append(parts, "不再是终章弧")
 		}
 		return base.PlanLabel(node.ID) + strings.Join(parts, "，"), nil
 	case model.DocumentEntity:

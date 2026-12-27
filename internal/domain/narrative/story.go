@@ -25,6 +25,7 @@ type Content struct {
 
 // Story 是某个 Revision 的故事索引：序号、标签与自然键查找都以它为准。
 type Story struct {
+	evidence    model.ThreadEvidence
 	content     Content
 	ordered     map[model.PlanNodeKind][]model.PlanNode // 卷、弧、章各自按唯一口径排序
 	number      map[string]int                          // 计划节点 ID → 所在种类的序号
@@ -117,14 +118,24 @@ func (s *Story) entity(name string) (model.Entity, error) {
 	}
 }
 
-// fact 按自然键找事实（D61/D66）：state/world_rule/foreshadow 按主体+谓词全书唯一；
-// 事件与关系按来源章+主体+谓词。
+// 故事语言按自然键定位。事件、关系另按来源章区分，生效章不参与定位。
+type factKey struct {
+	subject, predicate, source string
+}
+
+func keyOf(f model.CanonFact) factKey {
+	key := factKey{subject: f.SubjectID, predicate: f.Predicate}
+	if _, global := f.ConceptKey(); !global {
+		key.source = f.SourceChapterID
+	}
+	return key
+}
+
 func (s *Story) fact(subjectID, predicate, sourceChapterID string) (model.CanonFact, bool) {
 	kind, _ := model.CanonKindOf(predicate)
-	probe := model.CanonFact{Kind: kind, SubjectID: subjectID, Predicate: predicate}
-	_, keyed := probe.ConceptKey()
+	key := keyOf(model.CanonFact{Kind: kind, SubjectID: subjectID, Predicate: predicate, SourceChapterID: sourceChapterID})
 	for _, fact := range s.content.Canon {
-		if fact.SubjectID == subjectID && fact.Predicate == predicate && (keyed || fact.SourceChapterID == sourceChapterID) {
+		if keyOf(fact) == key {
 			return fact, true
 		}
 	}

@@ -24,6 +24,7 @@ type Catalog struct {
 	projects *projectdoc.Repository
 	official *Official
 	analyzer PreferenceAnalyzer
+	designer PackDesigner
 }
 
 func New(
@@ -32,14 +33,12 @@ func New(
 	projects *projectdoc.Repository,
 	official *Official,
 	analyzer PreferenceAnalyzer,
+	designer PackDesigner,
 ) *Catalog {
-	return &Catalog{store: authorityStore, changes: changes, projects: projects, official: official, analyzer: analyzer}
+	return &Catalog{store: authorityStore, changes: changes, projects: projects, official: official, analyzer: analyzer, designer: designer}
 }
 
-type PackRef struct {
-	ID       string         `json:"id"`
-	Revision model.Revision `json:"revision,omitempty"`
-}
+type PackRef = model.ProjectPackRef
 
 type CreatorProfileRef struct {
 	ID       string         `json:"id"`
@@ -55,7 +54,15 @@ type InstalledPack struct {
 }
 
 func (s *Catalog) EvaluatePack(ctx context.Context, ref PackRef, output string) (packloader.EvalResult, error) {
-	pack, err := LoadPack(ctx, s.store, ref)
+	pack, err := s.ReadPack(ctx, ref)
+	if err != nil {
+		return packloader.EvalResult{}, err
+	}
+	return packloader.RunEvals(pack.Manifest, output)
+}
+
+func EvaluateDirectory(dir, output string) (packloader.EvalResult, error) {
+	pack, err := packloader.LoadDirectory(dir)
 	if err != nil {
 		return packloader.EvalResult{}, err
 	}
@@ -263,7 +270,7 @@ func (s *Catalog) InstallPackURL(
 }
 
 func (s *Catalog) ExportPack(ctx context.Context, ref PackRef, path string) error {
-	pack, err := LoadPack(ctx, s.store, ref)
+	pack, err := s.ReadPack(ctx, ref)
 	if err != nil {
 		return err
 	}
@@ -276,7 +283,7 @@ func (s *Catalog) installPack(
 	changeID, userID, reason string,
 	createdAt time.Time,
 ) (InstalledPack, error) {
-	if loaded.Manifest.ID == OfficialPackID {
+	if s.official.builtin(loaded.Manifest.ID) {
 		return InstalledPack{}, fmt.Errorf("pack id %q is reserved for the built-in official pack; change the id to install a copy: %w", OfficialPackID, model.ErrInvalid)
 	}
 	if err := validateSlots(loaded.Manifest); err != nil {
@@ -303,13 +310,26 @@ func (s *Catalog) installPack(
 
 // validateSlots 拒绝未知的 Prompt 槽位：写错的槽位不会装配进任何任务，装上了也不生效（S6）。
 func validateSlots(manifest model.PackManifest) error {
-	for slot := range manifest.PromptOverlays {
+	check := func(slot string) error {
 		if !slices.Contains(prompt.Slots, prompt.Slot(slot)) {
 			known := make([]string, 0, len(prompt.Slots))
 			for _, slot := range prompt.Slots {
 				known = append(known, string(slot))
 			}
 			return fmt.Errorf("unknown prompt slot %q, known slots: %s: %w", slot, strings.Join(known, ", "), model.ErrInvalid)
+		}
+		return nil
+	}
+	for slot := range manifest.PromptOverlays {
+		if err := check(slot); err != nil {
+			return err
+		}
+	}
+	for path, slots := range manifest.Scopes {
+		for _, slot := range slots {
+			if err := check(slot); err != nil {
+				return fmt.Errorf("scope %q: %w", path, err)
+			}
 		}
 	}
 	return nil
@@ -447,6 +467,9 @@ func LoadPack(ctx context.Context, authorityStore *store.Store, ref PackRef) (pr
 	)
 	if err != nil {
 		return prompt.VersionedPack{}, err
+	}
+	if document.Revision != revision {
+		return prompt.VersionedPack{}, fmt.Errorf("pack %s@%d: %w", ref.ID, revision, model.ErrNotFound)
 	}
 	var manifest model.PackManifest
 	if err := json.Unmarshal(document.Content, &manifest); err != nil {

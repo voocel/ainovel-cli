@@ -66,13 +66,7 @@ func TestSaveConfigRestrictsPermissions(t *testing.T) {
 	if err != nil || loaded.Providers["openai"].APIKey != "secret" {
 		t.Fatalf("saved: %#v %v", loaded, err)
 	}
-	info, err := os.Stat(ConfigPath(dir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0600 {
-		t.Fatalf("permissions: %v", info.Mode())
-	}
+	checkConfigPermissions(t, ConfigPath(dir))
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)

@@ -12,6 +12,46 @@ import (
 	"github.com/voocel/ainovel-cli/internal/domain/model"
 )
 
+func TestMilestonesFollowPlanningWritingAndRevisions(t *testing.T) {
+	story := fixture()
+	story.content.Intent.Premise = "第一章让她回家。第2章前半段下雨。第三章才揭开真相。终章必须交代父亲为何签字、弟弟的下落，并让她付出代价。"
+	for _, tc := range []struct {
+		task              model.TaskInput
+		current, upcoming int
+	}{
+		{&model.DevelopPlanInput{FixedChapters: 5}, 4, 0},
+		{&model.RevisePlanInput{ExistingChapters: 2, FixedChapters: 5}, 2, 0},
+		{&model.WriteChapterInput{ChapterPlanID: "c2"}, 1, 1},
+		{&model.RewriteChapterInput{ChapterID: "c2", ChapterPlanID: "c2"}, 1, 1},
+		{&model.ReworkChapterInput{ChapterID: "c2", ChapterPlanID: "c2"}, 1, 1},
+	} {
+		raw, err := story.Task(tc.task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			schedule
+			Facts []FactView `json:"chapter_facts"`
+		}
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Milestones) != tc.current || len(got.Upcoming) != tc.upcoming {
+			t.Fatalf("%T: %s", tc.task, raw)
+		}
+		if tc.upcoming > 0 {
+			if _, writing := tc.task.(*model.WriteChapterInput); !writing && (len(got.Facts) != 1 || got.Facts[0].Chapter != 0) {
+				t.Fatalf("改稿只列本章事实，省略由任务确定的来源章 %s", raw)
+			}
+			if got.Milestones[0].When != BeforeChapter || got.Upcoming[0].Chapter != 3 {
+				t.Fatalf("未区分本章保密与后续揭晓 %s", raw)
+			}
+		} else if m := got.Milestones[tc.current-1]; m.Chapter != 5 || !slices.Equal(m.Targets, []string{"父亲为何签字", "弟弟的下落", "让她付出代价"}) {
+			t.Fatalf("收尾约定不完整 %s", raw)
+		}
+	}
+}
+
 func fixture() *Story {
 	chapter := func(id string, number int) model.ManuscriptChapter {
 		return model.ManuscriptChapter{ID: id, PlanNodeID: id, Number: number, Author: model.AuthorAI,
@@ -65,17 +105,17 @@ func decodePatch[T any](t *testing.T, patches []model.Patch, key string) T {
 	return value
 }
 
-// 规划：已有序号就地修改，新增序号紧接末尾，ID 与顺序由宿主给。
+// 规划：修改按已有序号就地改，新增紧接末尾、给齐内容（D99），ID 与顺序由宿主给。
 func TestResolvePlanEditsAssignIDsAndKeepNumbering(t *testing.T) {
 	story := fixture()
-	patches, err := story.Resolve(&model.RevisePlanInput{}, Submission{
-		Arcs: []ArcEdit{{Arc: 2, Volume: 1, Title: "下山", Summary: "历练"}},
-		Chapters: []ChapterEdit{
+	patches, err := story.Resolve(&model.RevisePlanInput{}, Submission{PlanEdits: PlanEdits{
+		AddArcs: []NewArc{{Arc: 2, Volume: 1, Title: "下山", Summary: "历练"}},
+		AddChapters: []NewChapter{
 			{Chapter: 5, Arc: 2, Title: "夜雨", Summary: "遇袭", Turn: "刺客认得林凡"},
 			{Chapter: 4, Arc: 2, Title: "出山", Summary: "告别", Turn: "师父交出旧剑"},
-			{Chapter: 3, Summary: "改为悄然下山"},
 		},
-	}, nil)
+		EditChapters: []ChapterRevision{{Chapter: 3, Summary: "改为悄然下山"}},
+	}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,73 +137,115 @@ func TestResolvePlanEditsAssignIDsAndKeepNumbering(t *testing.T) {
 		t.Fatalf("projected numbering = %d, %v", projected.chapterNumberOf("c5"), err)
 	}
 
-	for name, edits := range map[string][]ChapterEdit{
-		"gap":       {{Chapter: 5, Arc: 1, Title: "t", Summary: "s"}},
-		"duplicate": {{Chapter: 3, Title: "a"}, {Chapter: 3, Title: "b"}},
-		"no parent": {{Chapter: 4, Title: "t", Summary: "s", Turn: "r"}},
-		"no turn":   {{Chapter: 4, Arc: 1, Title: "t", Summary: "s"}},
+	for name, edits := range map[string]PlanEdits{
+		"gap":          {AddChapters: []NewChapter{{Chapter: 5, Arc: 1, Title: "t", Summary: "s", Turn: "r"}}},
+		"add existing": {AddChapters: []NewChapter{{Chapter: 3, Arc: 1, Title: "t", Summary: "s", Turn: "r"}}},
+		"edit missing": {EditChapters: []ChapterRevision{{Chapter: 4, Title: "t"}}},
+		"duplicate":    {EditChapters: []ChapterRevision{{Chapter: 3, Title: "a"}, {Chapter: 3, Title: "b"}}},
+		"both lists":   {AddChapters: []NewChapter{{Chapter: 4, Arc: 1, Title: "t", Summary: "s", Turn: "r"}}, EditChapters: []ChapterRevision{{Chapter: 4, Title: "b"}}},
+		"no parent":    {AddChapters: []NewChapter{{Chapter: 4, Title: "t", Summary: "s", Turn: "r"}}},
+		"no turn":      {AddChapters: []NewChapter{{Chapter: 4, Arc: 1, Title: "t", Summary: "s"}}},
 	} {
-		if _, err := story.Resolve(&model.RevisePlanInput{}, Submission{Chapters: edits}, nil); !errors.Is(err, model.ErrInvalid) {
+		if _, err := story.Resolve(&model.RevisePlanInput{}, Submission{PlanEdits: edits}, nil); !errors.Is(err, model.ErrInvalid) {
 			t.Fatalf("%s: error = %v", name, err)
 		}
 	}
-}
-
-// 篇幅上限只为超过护栏而设（D96）：规划改终局与收官时省略它，用户认可的上限不丢；护栏以内的
-// 数字是预计篇幅，不收；故事需要更长时给出更高的上限。
-func TestCompassEditKeepsTheLimitUnlessRaised(t *testing.T) {
-	content := fixture().content
-	content.Compass = &model.Compass{ScaleMax: 450, Ending: "林凡入内门"}
-	story := New(content)
-	patches, err := story.Resolve(&model.RevisePlanInput{}, Submission{Compass: &CompassEdit{Ending: "林凡入内门", Final: 3}}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if compass := decodePatch[model.Compass](t, patches, "compass:root"); compass.ScaleMax != 450 || compass.Final != 3 {
-		t.Fatalf("omitted scale_max dropped the approved limit: %+v", compass)
-	}
-	if _, err := story.Resolve(&model.RevisePlanInput{}, Submission{Compass: &CompassEdit{ScaleMax: 280, Ending: "林凡入内门"}}, nil); !errors.Is(err, model.ErrInvalid) {
-		t.Fatalf("an estimate within the guardrail = %v", err)
-	}
-	patches, err = story.Resolve(&model.RevisePlanInput{}, Submission{Compass: &CompassEdit{ScaleMax: 600, Ending: "林凡入内门"}}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if compass := decodePatch[model.Compass](t, patches, "compass:root"); compass.ScaleMax != 600 {
-		t.Fatalf("raised limit = %+v", compass)
+	// 写错了列表，错误说清该用哪一个。
+	if _, err := story.Resolve(&model.RevisePlanInput{}, Submission{PlanEdits: PlanEdits{EditChapters: []ChapterRevision{{Chapter: 4, Arc: 1, Title: "t"}}}}, nil); err == nil ||
+		!strings.Contains(err.Error(), "add_chapters") {
+		t.Fatalf("edit of a new chapter = %v", err)
 	}
 }
 
-// 提前收官时删去写不到的卷与故事弧（D97）：只能删下面还没有节点的，删去的不能再挂节点。
-func TestRemoveUnexpandedVolumesAndArcs(t *testing.T) {
+// 罗盘只装方向（D98）：给出的终局与走向替换原值，省略的保持原样；走向给出即整体替换。
+func TestCompassEditRevisesTheDirection(t *testing.T) {
 	content := fixture().content
-	content.Plan = append(content.Plan,
-		model.PlanNode{ID: "a2", Kind: model.PlanArc, ParentID: "v1", Order: 2, Title: "历练", Summary: "下山历练"},
-		model.PlanNode{ID: "v2", Kind: model.PlanVolume, Order: 2, Title: "内门", Summary: "内门争锋"})
+	content.Compass = &model.Compass{Ending: "林凡入内门", Roadmap: []string{"内门：争夺真传", "下山：历练"}}
 	story := New(content)
-	patches, err := story.Resolve(&model.RevisePlanInput{}, Submission{
-		Volumes: []VolumeEdit{{Volume: 2, Remove: true}}, Arcs: []ArcEdit{{Arc: 2, Remove: true}},
-	}, nil)
+	patches, err := story.Resolve(&model.RevisePlanInput{}, Submission{Compass: &CompassEdit{Roadmap: []string{"下山：历练"}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(patches) != 2 || patches[0].Document.ID != "v2" || patches[1].Document.ID != "a2" ||
-		patches[0].Operation != model.PatchDelete || patches[1].Operation != model.PatchDelete {
-		t.Fatalf("patches = %+v", patches)
+	if compass := decodePatch[model.Compass](t, patches, "compass:root"); compass.Ending != "林凡入内门" || !slices.Equal(compass.Roadmap, []string{"下山：历练"}) {
+		t.Fatalf("omitted ending must stay, roadmap is replaced: %+v", compass)
 	}
-	for _, c := range []struct {
-		name       string
-		submission Submission
-	}{
-		{"a volume with arcs", Submission{Volumes: []VolumeEdit{{Volume: 1, Remove: true}}}},
-		{"an arc with chapters", Submission{Arcs: []ArcEdit{{Arc: 1, Remove: true}}}},
-		{"a missing volume", Submission{Volumes: []VolumeEdit{{Volume: 3, Remove: true}}}},
-		{"an arc under a removed volume", Submission{Volumes: []VolumeEdit{{Volume: 2, Remove: true}},
-			Arcs: []ArcEdit{{Arc: 3, Volume: 2, Title: "争锋", Summary: "内门大比"}}}},
-	} {
-		if _, err := story.Resolve(&model.RevisePlanInput{}, c.submission, nil); !errors.Is(err, model.ErrInvalid) {
-			t.Fatalf("%s = %v", c.name, err)
+	patches, err = story.Resolve(&model.RevisePlanInput{}, Submission{Compass: &CompassEdit{Ending: "林凡成真传"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if compass := decodePatch[model.Compass](t, patches, "compass:root"); compass.Ending != "林凡成真传" || len(compass.Roadmap) != 2 {
+		t.Fatalf("omitted roadmap must stay: %+v", compass)
+	}
+	if patches, err := story.Resolve(&model.RevisePlanInput{}, Submission{Compass: &CompassEdit{Ending: "林凡入内门"}}, nil); err != nil || len(patches) != 0 {
+		t.Fatalf("an unchanged compass writes nothing: %v, %v", patchIDs(patches), err)
+	}
+}
+
+// 收官是标出终章弧（D98）：新开的故事弧或已有的故事弧都可以标，标记不会被别的编辑抹掉；
+// 要往后续写时明确给 false 撤掉。
+func TestReviewQuoteBelongsToAnswerChapter(t *testing.T) {
+	story := fixture()
+	story.manuscripts["c2"].Blocks[0].Text = "山门关上了。"
+	input := model.ReviewRangeInput{ChapterIDs: []string{"c1", "c2"},
+		Requirements: []model.Requirement{{ID: "answer", AnswerChapterID: "c2", RequireQuote: true, Settle: true}}}
+	for _, quote := range []string{"", "山风很冷", "山门开了", "山门关上了"} {
+		check := model.RequirementCheck{ID: "answer", Status: model.CheckSatisfied, Quote: quote, Note: "大门已关"}
+		if err := story.VerifyQuotes(input, []model.RequirementCheck{check}); (err == nil) != (quote == "山门关上了") {
+			t.Fatalf("quote %q: %v", quote, err)
 		}
+	}
+}
+
+func TestFixedLengthClosesOnlyAtLastChapter(t *testing.T) {
+	story := fixture()
+	for _, fixed := range []int{0, 4, 5} {
+		patches, err := story.Resolve(&model.RevisePlanInput{FixedChapters: fixed, ExistingChapters: 3}, Submission{PlanEdits: PlanEdits{
+			AddArcs:     []NewArc{{Arc: 2, Volume: 1, Title: "下山", Summary: "了结恩怨"}},
+			AddChapters: []NewChapter{{Chapter: 4, Arc: 2, Title: "终局", Summary: "了结", Turn: "林凡放下旧剑"}},
+		}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := decodePatch[model.PlanNode](t, patches, "plan:a2").Finale; got != (fixed == 4) {
+			t.Fatalf("fixed %d: finale=%v", fixed, got)
+		}
+	}
+}
+
+func TestFinaleMarksTheClosingArc(t *testing.T) {
+	story := fixture()
+	patches, err := story.Resolve(&model.RevisePlanInput{}, Submission{PlanEdits: PlanEdits{
+		AddArcs:     []NewArc{{Arc: 2, Volume: 1, Title: "下山", Summary: "了结恩怨", Finale: true}},
+		AddChapters: []NewChapter{{Chapter: 4, Arc: 2, Title: "终局", Summary: "了结", Turn: "林凡放下旧剑"}},
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if arc := decodePatch[model.PlanNode](t, patches, "plan:a2"); !arc.Finale {
+		t.Fatalf("new arc = %+v", arc)
+	}
+	patches, err = story.Resolve(&model.RevisePlanInput{}, Submission{PlanEdits: PlanEdits{EditArcs: []ArcRevision{{Arc: 1, Finale: new(true)}}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if arc := decodePatch[model.PlanNode](t, patches, "plan:a1"); !arc.Finale || arc.Title != "试炼" {
+		t.Fatalf("existing arc = %+v", arc)
+	}
+	content := fixture().content
+	content.Plan[1].Finale = true
+	patches, err = New(content).Resolve(&model.RevisePlanInput{}, Submission{PlanEdits: PlanEdits{EditArcs: []ArcRevision{{Arc: 1, Summary: "外门试炼收尾"}}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if arc := decodePatch[model.PlanNode](t, patches, "plan:a1"); !arc.Finale {
+		t.Fatalf("an edit dropped the finale: %+v", arc)
+	}
+	patches, err = New(content).Resolve(&model.RevisePlanInput{}, Submission{PlanEdits: PlanEdits{EditArcs: []ArcRevision{{Arc: 1, Finale: new(false)}}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if arc := decodePatch[model.PlanNode](t, patches, "plan:a1"); arc.Finale {
+		t.Fatalf("the finale was not cleared: %+v", arc)
 	}
 }
 
@@ -174,9 +256,9 @@ func TestResolveThreadsByNameAndCountTheirQuiet(t *testing.T) {
 	patches, err := story.Resolve(&model.RevisePlanInput{}, Submission{
 		Compass: &CompassEdit{Ending: "林凡入内门"},
 		Threads: []ThreadEdit{{Name: "内门", Question: "林凡能否入内门", Answer: 4}, {Name: "苏晴", Question: "苏晴为何入宗"}},
-		Chapters: []ChapterEdit{
-			{Chapter: 3, Threads: []string{"苏晴"}},
-			{Chapter: 4, Arc: 1, Title: "内门", Summary: "入内门", Turn: "林凡过了内门考校", Threads: []string{"内门", "苏晴"}},
+		PlanEdits: PlanEdits{
+			EditChapters: []ChapterRevision{{Chapter: 3, Threads: []string{"苏晴"}}},
+			AddChapters:  []NewChapter{{Chapter: 4, Arc: 1, Title: "内门", Summary: "入内门", Turn: "林凡过了内门考校", Threads: []string{"内门", "苏晴"}}},
 		},
 	}, nil)
 	if err != nil {
@@ -184,7 +266,7 @@ func TestResolveThreadsByNameAndCountTheirQuiet(t *testing.T) {
 	}
 	compass := decodePatch[model.Compass](t, patches, "compass:root")
 	if len(compass.Threads) != 2 || compass.Threads[0] != (model.StoryThread{ID: "t1", Name: "内门", Question: "林凡能否入内门", Answer: "c4"}) ||
-		compass.Threads[1].ID != "t2" || compass.Threads[1].Answer != "" || compass.ScaleMax != 0 {
+		compass.Threads[1].ID != "t2" || compass.Threads[1].Answer != "" || compass.Roadmap != nil {
 		t.Fatalf("compass = %+v", compass)
 	}
 	if third := decodePatch[model.PlanNode](t, patches, "plan:c3"); !slices.Equal(third.Threads, []string{"t2"}) || third.Summary != "下山" {
@@ -196,8 +278,8 @@ func TestResolveThreadsByNameAndCountTheirQuiet(t *testing.T) {
 	}
 	view := projected.Compass()
 	want := []ThreadView{
-		{Name: "内门", Question: "林凡能否入内门", Quiet: 2, Next: 4, Answer: 4},
-		{Name: "苏晴", Question: "苏晴为何入宗", Quiet: 2, Next: 3},
+		{Name: "内门", Question: "林凡能否入内门", Next: 4, Answer: 4},
+		{Name: "苏晴", Question: "苏晴为何入宗", Next: 3},
 	}
 	if !slices.Equal(view.Threads, want) {
 		t.Fatalf("threads = %+v", view.Threads)
@@ -205,11 +287,16 @@ func TestResolveThreadsByNameAndCountTheirQuiet(t *testing.T) {
 	content := projected.content
 	content.Plan = slices.Clone(content.Plan)
 	content.Plan[slices.IndexFunc(content.Plan, func(node model.PlanNode) bool { return node.ID == "c1" })].Threads = []string{"t1"}
-	if advanced := New(content).Compass().Threads[0]; advanced.Advanced != 1 || advanced.Quiet != 1 || advanced.Next != 4 {
+	evidence := model.ThreadEvidence{"t1": {Advanced: "c1"}}
+	if advanced := New(content).WithEvidence(evidence).Compass().Threads[0]; advanced.Advanced != 1 || advanced.Quiet != 1 || advanced.Next != 4 {
 		t.Fatalf("advanced in chapter 1 = %+v", advanced)
 	}
 	content.Compass = &model.Compass{Ending: "林凡入内门", Threads: []model.StoryThread{{ID: "t1", Name: "内门", Question: "林凡能否入内门", Answer: "c2"}}}
-	if answered := New(content).Compass().Threads[0]; !answered.Answered || answered.Advanced != 2 || answered.Quiet != 0 {
+	if pending := New(content).WithEvidence(evidence).Compass().Threads[0]; pending.Answered || pending.Planned != 2 || pending.Advanced != 1 {
+		t.Fatalf("unverified answer = %+v", pending)
+	}
+	evidence["t1"] = model.ThreadResult{Advanced: "c2", Answered: true}
+	if answered := New(content).WithEvidence(evidence).Compass().Threads[0]; !answered.Answered || answered.Advanced != 2 || answered.Quiet != 0 {
 		t.Fatalf("answered in chapter 2 = %+v", answered)
 	}
 	if err := projected.Humanize(fmt.Errorf(`thread "t1": %w`, model.ErrInvalid)); !strings.Contains(err.Error(), "长线「内门」") {
@@ -218,8 +305,8 @@ func TestResolveThreadsByNameAndCountTheirQuiet(t *testing.T) {
 
 	// 已有长线按短名定位：省略 question 保持原样，作答章随后可改；章的长线省略保持原样。
 	again, err := projected.Resolve(&model.RevisePlanInput{}, Submission{
-		Threads:  []ThreadEdit{{Name: "苏晴", Answer: 5}},
-		Chapters: []ChapterEdit{{Chapter: 5, Arc: 1, Title: "真相", Summary: "苏晴道出来意", Turn: "苏晴是来寻仇的"}},
+		Threads:   []ThreadEdit{{Name: "苏晴", Answer: 5}},
+		PlanEdits: PlanEdits{AddChapters: []NewChapter{{Chapter: 5, Arc: 1, Title: "真相", Summary: "苏晴道出来意", Turn: "苏晴是来寻仇的"}}},
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -231,17 +318,17 @@ func TestResolveThreadsByNameAndCountTheirQuiet(t *testing.T) {
 	if fifth := decodePatch[model.PlanNode](t, again, "plan:c5"); fifth.Threads != nil {
 		t.Fatalf("chapter 5 threads = %v", fifth.Threads)
 	}
-	if untouched, err := projected.Resolve(&model.RevisePlanInput{}, Submission{Chapters: []ChapterEdit{{Chapter: 3, Summary: "改道下山"}}}, nil); err != nil ||
+	if untouched, err := projected.Resolve(&model.RevisePlanInput{}, Submission{PlanEdits: PlanEdits{EditChapters: []ChapterRevision{{Chapter: 3, Summary: "改道下山"}}}}, nil); err != nil ||
 		slices.ContainsFunc(untouched, func(patch model.Patch) bool { return patch.Document.Kind == model.DocumentCompass }) {
 		t.Fatalf("an untouched compass must not be rewritten: %v, %v", patchIDs(untouched), err)
 	}
 
 	for name, submission := range map[string]Submission{
-		"unknown thread":       {Chapters: []ChapterEdit{{Chapter: 3, Threads: []string{"师门"}}}},
+		"unknown thread":       {PlanEdits: PlanEdits{EditChapters: []ChapterRevision{{Chapter: 3, Threads: []string{"师门"}}}}},
 		"new without question": {Threads: []ThreadEdit{{Name: "师门"}}},
 		"submitted twice":      {Threads: []ThreadEdit{{Name: "师门", Question: "师门何在"}, {Name: "师门", Question: "师门何在"}}},
 		"unnamed":              {Threads: []ThreadEdit{{Question: "师门何在"}}},
-		"listed twice":         {Chapters: []ChapterEdit{{Chapter: 3, Threads: []string{"内门", "内门"}}}},
+		"listed twice":         {PlanEdits: PlanEdits{EditChapters: []ChapterRevision{{Chapter: 3, Threads: []string{"内门", "内门"}}}}},
 		"answer nowhere":       {Threads: []ThreadEdit{{Name: "内门", Answer: 9}}},
 	} {
 		if _, err := projected.Resolve(&model.RevisePlanInput{}, submission, nil); !errors.Is(err, model.ErrInvalid) {
@@ -292,6 +379,10 @@ func TestResolveChapterSubmissionUsesNaturalKeys(t *testing.T) {
 		"unknown subject": {Facts: []FactEdit{{Subject: "路人", Predicate: "state.mood", Value: json.RawMessage(`"好"`)}}},
 		"bad predicate":   {Facts: []FactEdit{{Subject: "林凡", Predicate: "mood", Value: json.RawMessage(`"好"`)}}},
 		"twice":           {Facts: []FactEdit{{Subject: "林凡", Predicate: "state.realm", Value: json.RawMessage(`"a"`)}, {Subject: "小凡", Predicate: "state.realm", Value: json.RawMessage(`"b"`)}}},
+		"new event repeated under alias": {Facts: []FactEdit{
+			{Subject: "林凡", Predicate: "event.chapter_outcome", Value: json.RawMessage(`"下山"`)},
+			{Subject: "小凡", Predicate: "event.chapter_outcome", Value: json.RawMessage(`"出城"`), EffectiveChapter: 2},
+		}},
 		"foreign chapter": {Facts: []FactEdit{{Subject: "林凡", Predicate: "state.realm", Value: json.RawMessage(`"a"`), Chapter: 1}}},
 		"alias rename":    {Entities: []EntityEdit{{Name: "小凡", Kind: model.EntityCharacter}}},
 	} {
@@ -310,8 +401,10 @@ func TestResolveRedeclarationByNaturalKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	patches, err := story.Resolve(input, Submission{
-		Confirm: []FactRef{{Subject: "林凡", Predicate: "event.oath"}},
-		Remove:  []FactRef{{Subject: "苏晴", Predicate: "rule.spirit_cost"}},
+		Facts: []FactEdit{
+			{Action: "keep", Subject: "林凡", Predicate: "event.oath"},
+			{Action: "remove", Subject: "苏晴", Predicate: "rule.spirit_cost"},
+		},
 	}, []model.ManuscriptChapter{draft})
 	if err != nil {
 		t.Fatal(err)
@@ -323,12 +416,14 @@ func TestResolveRedeclarationByNaturalKey(t *testing.T) {
 		t.Fatalf("confirmation must copy the baseline: %+v", oath)
 	}
 	if _, err := story.Resolve(input, Submission{
-		Facts:   []FactEdit{{Subject: "林凡", Predicate: "event.oath", Value: json.RawMessage(`"改"`)}},
-		Confirm: []FactRef{{Subject: "林凡", Predicate: "event.oath"}},
+		Facts: []FactEdit{
+			{Action: "set", Subject: "林凡", Predicate: "event.oath", Value: json.RawMessage(`"改"`)},
+			{Action: "keep", Subject: "林凡", Predicate: "event.oath"},
+		},
 	}, []model.ManuscriptChapter{draft}); !errors.Is(err, model.ErrInvalid) {
 		t.Fatalf("confirm and update of one fact: %v", err)
 	}
-	if _, err := story.Resolve(input, Submission{Confirm: []FactRef{{Subject: "林凡", Predicate: "event.missing"}}}, []model.ManuscriptChapter{draft}); !errors.Is(err, model.ErrInvalid) {
+	if _, err := story.Resolve(input, Submission{Facts: []FactEdit{{Action: "keep", Subject: "林凡", Predicate: "event.missing"}}}, []model.ManuscriptChapter{draft}); !errors.Is(err, model.ErrInvalid) {
 		t.Fatalf("missing fact: %v", err)
 	}
 }
@@ -343,7 +438,7 @@ func TestReworkRedeclaresItsChapterOutline(t *testing.T) {
 		t.Fatal(err)
 	}
 	resolve := func(input model.TaskInput, outline *OutlineEdit) ([]model.Patch, error) {
-		return story.Resolve(input, Submission{Outline: outline, Remove: []FactRef{{Subject: "林凡", Predicate: "event.oath"}}}, []model.ManuscriptChapter{draft})
+		return story.Resolve(input, Submission{Outline: outline, Facts: []FactEdit{{Action: "remove", Subject: "林凡", Predicate: "event.oath"}}}, []model.ManuscriptChapter{draft})
 	}
 	if _, err := resolve(rework, nil); !errors.Is(err, model.ErrInvalid) || !strings.Contains(err.Error(), "重申报本章的章题、章纲与转折") {
 		t.Fatalf("rework without its outline: %v", err)
@@ -444,7 +539,11 @@ func TestModelFacingViewsCarryNoInternalIDs(t *testing.T) {
 	var rendered []string
 	for kind, input := range tasks {
 		raw, _ := json.Marshal(input)
-		view, err := story.Task(kind, raw)
+		decoded, err := model.DecodeTaskInput(kind, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		view, err := story.Task(decoded)
 		if err != nil {
 			t.Fatalf("%s: %v", kind, err)
 		}
@@ -622,9 +721,9 @@ func TestFactLockFindsExistingAndNewFacts(t *testing.T) {
 func TestNewIDsAvoidPendingProposals(t *testing.T) {
 	pending := []model.DocumentRef{{Kind: model.DocumentCanon, ID: "f4"}, {Kind: model.DocumentEntity, ID: "e3"}, {Kind: model.DocumentPlan, ID: "c4"}}
 	patches, _, err := fixture().Avoiding(pending).ResolveEdit(Edit{
-		Chapters: []ChapterEdit{{Chapter: 4, Arc: 1, Title: "出山", Summary: "告别", Turn: "师父交出旧剑"}},
-		Entities: []EntityEdit{{Name: "陈渡", Kind: model.EntityCharacter}},
-		Facts:    []FactEdit{{Subject: "苏晴", Predicate: "rule.temper", Value: json.RawMessage(`"沉默寡言"`)}},
+		PlanEdits: PlanEdits{AddChapters: []NewChapter{{Chapter: 4, Arc: 1, Title: "出山", Summary: "告别", Turn: "师父交出旧剑"}}},
+		Entities:  []EntityEdit{{Name: "陈渡", Kind: model.EntityCharacter}},
+		Facts:     []FactEdit{{Subject: "苏晴", Predicate: "rule.temper", Value: json.RawMessage(`"沉默寡言"`)}},
 	}, Settings{})
 	if err != nil {
 		t.Fatal(err)

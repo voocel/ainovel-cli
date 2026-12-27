@@ -2,6 +2,8 @@ package pack
 
 import (
 	"fmt"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -16,18 +18,21 @@ const (
 	EvalContains    EvalCheckType = "contains"
 	EvalNotContains EvalCheckType = "not_contains"
 	EvalMinRunes    EvalCheckType = "min_runes"
+	EvalMatches     EvalCheckType = "matches"
 )
 
 type EvalCheck struct {
-	ID   string        `json:"id"`
-	Type EvalCheckType `json:"type"`
-	Text string        `json:"text,omitempty"`
-	Min  int           `json:"min,omitempty"`
+	ID      string        `json:"id"`
+	Type    EvalCheckType `json:"type"`
+	Text    string        `json:"text,omitempty"`
+	Min     int           `json:"min,omitempty"`
+	pattern *regexp.Regexp
 }
 
 type EvalSuite struct {
 	ID     string      `json:"id"`
 	Checks []EvalCheck `json:"checks"`
+	source string
 }
 
 type EvalCheckResult struct {
@@ -44,17 +49,16 @@ type EvalSuiteResult struct {
 }
 
 type EvalResult struct {
-	Passed bool              `json:"passed"`
-	Suites []EvalSuiteResult `json:"suites"`
+	Evaluated bool              `json:"evaluated"`
+	Passed    bool              `json:"passed"`
+	Suites    []EvalSuiteResult `json:"suites"`
 }
 
-func ParseEvals(manifest model.PackManifest) (map[string]EvalSuite, error) {
-	paths := make([]string, 0, len(manifest.EvalData))
-	for path := range manifest.EvalData {
-		paths = append(paths, path)
-	}
-	slices.Sort(paths)
-	suites := make(map[string]EvalSuite, len(paths))
+type EvalPlan []EvalSuite
+
+func ParseEvals(manifest model.PackManifest) (EvalPlan, error) {
+	paths := slices.Sorted(maps.Keys(manifest.EvalData))
+	suites := make(EvalPlan, 0, len(paths))
 	seenIDs := make(map[string]struct{}, len(paths))
 	for _, path := range paths {
 		var suite EvalSuite
@@ -68,25 +72,29 @@ func ParseEvals(manifest model.PackManifest) (map[string]EvalSuite, error) {
 			return nil, fmt.Errorf("duplicate pack eval id %q: %w", suite.ID, model.ErrInvalid)
 		}
 		seenIDs[suite.ID] = struct{}{}
-		suites[path] = suite
+		suite.source = path
+		suites = append(suites, suite)
 	}
 	return suites, nil
 }
 
 func RunEvals(manifest model.PackManifest, output string) (EvalResult, error) {
+	output, err := model.NormalizePackText(output)
+	if err != nil {
+		return EvalResult{}, err
+	}
 	suites, err := ParseEvals(manifest)
 	if err != nil {
 		return EvalResult{}, err
 	}
-	paths := make([]string, 0, len(suites))
-	for path := range suites {
-		paths = append(paths, path)
-	}
-	slices.Sort(paths)
-	result := EvalResult{Passed: true, Suites: make([]EvalSuiteResult, 0, len(paths))}
-	for _, path := range paths {
-		suite := suites[path]
-		suiteResult := EvalSuiteResult{ID: suite.ID, Source: path, Passed: true, Checks: make([]EvalCheckResult, 0, len(suite.Checks))}
+	return suites.Evaluate(output), nil
+}
+
+// Evaluate 对已统一换行的正文复用编译好的检查项。
+func (suites EvalPlan) Evaluate(output string) EvalResult {
+	result := EvalResult{Evaluated: len(suites) > 0, Passed: len(suites) > 0, Suites: make([]EvalSuiteResult, 0, len(suites))}
+	for _, suite := range suites {
+		suiteResult := EvalSuiteResult{ID: suite.ID, Source: suite.source, Passed: true, Checks: make([]EvalCheckResult, 0, len(suite.Checks))}
 		for _, check := range suite.Checks {
 			passed := false
 			switch check.Type {
@@ -96,6 +104,8 @@ func RunEvals(manifest model.PackManifest, output string) (EvalResult, error) {
 				passed = !strings.Contains(output, check.Text)
 			case EvalMinRunes:
 				passed = utf8.RuneCountInString(output) >= check.Min
+			case EvalMatches:
+				passed = check.pattern.MatchString(output)
 			}
 			suiteResult.Checks = append(suiteResult.Checks, EvalCheckResult{ID: check.ID, Type: check.Type, Passed: passed})
 			suiteResult.Passed = suiteResult.Passed && passed
@@ -103,7 +113,7 @@ func RunEvals(manifest model.PackManifest, output string) (EvalResult, error) {
 		result.Suites = append(result.Suites, suiteResult)
 		result.Passed = result.Passed && suiteResult.Passed
 	}
-	return result, nil
+	return result
 }
 
 func (suite EvalSuite) validate() error {
@@ -120,9 +130,16 @@ func (suite EvalSuite) validate() error {
 		}
 		seen[check.ID] = struct{}{}
 		switch check.Type {
-		case EvalContains, EvalNotContains:
+		case EvalContains, EvalNotContains, EvalMatches:
 			if check.Text == "" || check.Min != 0 {
 				return fmt.Errorf("eval check %q requires text and forbids min: %w", check.ID, model.ErrInvalid)
+			}
+			if check.Type == EvalMatches {
+				pattern, err := regexp.Compile(check.Text)
+				if err != nil {
+					return fmt.Errorf("检查项 %q 正则无效: %v: %w", check.ID, err, model.ErrInvalid)
+				}
+				suite.Checks[index].pattern = pattern
 			}
 		case EvalMinRunes:
 			if check.Min <= 0 || check.Text != "" {

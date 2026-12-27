@@ -1,0 +1,22 @@
+{
+  "id": "official-dialogue",
+  "version": "1",
+  "name": "人物塑造与对白",
+  "category": "技法",
+  "description": "用说话策略、信息差和行动区别角色。",
+  "prompts": {
+    "writer.chapter_draft": "chapter_draft.md",
+    "writer.rewrite": "rewrite.md"
+  },
+  "context": {
+    "prioritize": [
+      "character_knowledge",
+      "relationships"
+    ]
+  },
+  "review": {
+    "focus": [
+      "删掉说话人标签后，能否从目的和措辞辨认角色？"
+    ]
+  }
+}

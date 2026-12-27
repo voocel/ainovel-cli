@@ -256,7 +256,7 @@ func LoadConfig(dir string) (Config, error) {
 	return config, nil
 }
 
-// SaveConfig 持久化配置（0600：内含 API Key）。内容由绑定服务在绑定前校验（binding.Service）。
+// SaveConfig 持久化含 API Key 的配置，临时文件从创建起就只授权当前用户。
 func SaveConfig(dir string, config Config) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create app config dir: %w", err)
@@ -265,7 +265,7 @@ func SaveConfig(dir string, config Config) error {
 	if err != nil {
 		return fmt.Errorf("encode app config: %w", err)
 	}
-	file, err := os.CreateTemp(dir, ".config-*")
+	file, err := createPrivateConfig(dir)
 	if err != nil {
 		return fmt.Errorf("create app config: %w", err)
 	}

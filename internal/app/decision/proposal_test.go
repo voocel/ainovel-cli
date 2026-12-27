@@ -63,7 +63,7 @@ func newReviewFixture(t *testing.T) *reviewFixture {
 	t.Cleanup(func() { s.Close() })
 	analyzer := &stubAnalyzer{report: conflictReport()}
 	changes := change.NewWithSemanticAnalyzer(s, analyzer)
-	official := resource.NewOfficial(s, changes, fstest.MapFS{"pack.jsonc": {Data: []byte(`{"id":"official","version":"1","name":"官方基线"}`)}})
+	official := resource.NewOfficial(s, changes, resource.PackSources{"official": fstest.MapFS{"pack.jsonc": {Data: []byte(`{"id":"official","version":"1","name":"官方基线"}`)}}})
 	projects := projectdoc.New(s, changes, official)
 	f := &reviewFixture{
 		ctx: ctx, store: s, projects: projects, analyzer: analyzer,

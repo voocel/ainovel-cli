@@ -432,7 +432,11 @@ func TestHomeImportEntryImportsProjectionAndApprovesViaDecisionCard(t *testing.T
 		ProjectID: "origin-book", ChangeID: "create-origin", UserID: "tester", Reason: "导出源",
 		Draft: projectdoc.ProjectDraft{
 			Intent: domainmodel.Intent{Premise: "旧书"},
-			Plan:   []domainmodel.PlanNode{{ID: "v1", Kind: domainmodel.PlanVolume, Title: "卷一", Summary: "起"}},
+			Plan: []domainmodel.PlanNode{
+				{ID: "v1", Kind: domainmodel.PlanVolume, Title: "卷一", Summary: "起"},
+				{ID: "a1", Kind: domainmodel.PlanArc, ParentID: "v1", Title: "弧一", Summary: "承"},
+				{ID: "c1", Kind: domainmodel.PlanChapter, Turn: "转折", ParentID: "a1", Title: "第一章", Summary: "入门"},
+			},
 		},
 		CreatedAt: time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC),
 	})
@@ -476,7 +480,7 @@ func TestHomeImportEntryImportsProjectionAndApprovesViaDecisionCard(t *testing.T
 	updated, _ = m.Update(findMsg[decisionDoneMsg](t, cmd))
 	m = updated.(model)
 	copied, err := api.Projects.Project(ctx, "copied-book", domainmodel.InitialRevision)
-	if err != nil || len(copied.Plan) != 1 {
+	if err != nil || len(copied.Plan) != 3 {
 		t.Fatalf("copied book = %#v, %v", copied, err)
 	}
 }
@@ -602,10 +606,9 @@ func TestOutlineFoldingCollapsesSubtreeAndAnchorsCursor(t *testing.T) {
 }
 
 // 目录看起来只有卷与章两级：顶部是全书行，卷顶格、标序号，弧与章同级缩进在卷名下、用颜色
-// 区分，照样能折叠。滚动规划只展开当前故事弧（D67/D73）：还没展开的弧没有折叠箭头、注明
-// 待展开，回车与点击都不折叠它；下面只有空弧的卷照常可折叠；开放期末尾交代后续随创作推进
-// 规划。选中行与未选中行对齐。
-func TestOutlineHierarchyAndUnexpandedArcs(t *testing.T) {
+// 区分，照样能折叠。蓝图只放展开到章的结构（D98）；开放期末尾交代后续随创作推进规划。
+// 选中行与未选中行对齐。
+func TestOutlineHierarchy(t *testing.T) {
 	deps, _ := newTestDeps(t, true)
 	m := newModel(context.Background(), deps)
 	m.gen = 1
@@ -615,34 +618,32 @@ func TestOutlineHierarchyAndUnexpandedArcs(t *testing.T) {
 	m.width, m.height = 180, 40
 	m.bench.snap = workbench.WorkbenchSnapshot{
 		ProjectID: "book-rolling", Intent: domainmodel.Intent{Premise: "滚动规划"},
-		Length: novel.Length{Compass: &domainmodel.Compass{Ending: "e"}},
 		Outline: []workbench.OutlineNode{
 			{Node: domainmodel.PlanNode{ID: "v1", Kind: domainmodel.PlanVolume, Title: "漏根"}, Volume: 1},
 			{Node: domainmodel.PlanNode{ID: "a1", Kind: domainmodel.PlanArc, ParentID: "v1", Title: "残页"}},
 			{Node: domainmodel.PlanNode{ID: "c1", Kind: domainmodel.PlanChapter, Turn: "转折", ParentID: "a1", Title: "第一章"}, Number: 1, State: workbench.ChapterConfirmed},
 			{Node: domainmodel.PlanNode{ID: "c2", Kind: domainmodel.PlanChapter, Turn: "转折", ParentID: "a1", Title: "第二章"}, Number: 2, State: workbench.ChapterInProgress},
 			{Node: domainmodel.PlanNode{ID: "a2", Kind: domainmodel.PlanArc, ParentID: "v1", Title: "清辉楼"}},
+			{Node: domainmodel.PlanNode{ID: "c3", Kind: domainmodel.PlanChapter, Turn: "转折", ParentID: "a2", Title: "第三章"}, Number: 3},
 			{Node: domainmodel.PlanNode{ID: "v2", Kind: domainmodel.PlanVolume, Title: "入山"}, Volume: 2},
 			{Node: domainmodel.PlanNode{ID: "a3", Kind: domainmodel.PlanArc, ParentID: "v2", Title: "云麓外门"}},
+			{Node: domainmodel.PlanNode{ID: "c4", Kind: domainmodel.PlanChapter, Turn: "转折", ParentID: "a3", Title: "第四章"}, Number: 4},
 		},
 	}
 	rows := m.outlineRows()
 	line := func(index int, selected bool) string { return ansi.Strip(m.outlineRowLine(rows[index], selected, 40)) }
 	column := func(text, symbol string) int { return ansi.StringWidth(text[:strings.Index(text, symbol)]) }
-	for index, want := range map[int]string{0: "全书", 1: "▾ 第 1 卷 · 漏根", 2: "▾ 残页", 3: "✓ 01", 5: "清辉楼 · 待展开", 6: "▾ 第 2 卷 · 入山", 7: "云麓外门 · 待展开", 8: "··· 后续随创作推进规划"} {
+	for index, want := range map[int]string{0: "全书", 1: "▾ 第 1 卷 · 漏根", 2: "▾ 残页", 3: "✓ 01", 5: "▾ 清辉楼", 7: "▾ 第 2 卷 · 入山", 8: "▾ 云麓外门", 10: "··· 后续随创作推进规划"} {
 		if !strings.Contains(line(index, false), want) {
 			t.Fatalf("row %d = %q, want %q", index, line(index, false), want)
 		}
 	}
-	if len(rows) != 9 || !rows[8].placeholder {
+	if len(rows) != 11 || !rows[10].placeholder {
 		t.Fatalf("the open period ends with one note on later planning: %d rows", len(rows))
-	}
-	if strings.Contains(line(5, false), "▾") || strings.Contains(line(7, false), "▾") {
-		t.Fatalf("unexpanded arcs have no fold arrow: %q %q", line(5, false), line(7, false))
 	}
 	if column(line(1, false), "▾") != 1 || column(line(0, false), "全书") != column(line(1, false), "第") ||
 		column(line(2, false), "▾") != column(line(1, false), "第") || column(line(3, false), "✓") != column(line(2, false), "▾") ||
-		column(line(5, false), "清辉楼") != column(line(2, false), "残页") {
+		column(line(5, false), "▾") != column(line(2, false), "▾") {
 		t.Fatalf("volumes sit flush, arcs and chapters share one level under the volume title:\n%s\n%s\n%s\n%s\n%s",
 			line(0, false), line(1, false), line(2, false), line(3, false), line(5, false))
 	}
@@ -653,30 +654,20 @@ func TestOutlineHierarchyAndUnexpandedArcs(t *testing.T) {
 
 	m.bench.pane, m.bench.cursor = benchPaneOutline, 5
 	m, _ = press(t, m, tea.KeyEnter)
-	if m.bench.collapsed["a2"] || len(m.outlineRows()) != len(rows) {
-		t.Fatalf("enter on an unexpanded arc must not fold it: %v", m.bench.collapsed)
-	}
-	m.clickOutlineRow(7)
-	if m.bench.collapsed["a3"] || m.bench.cursor != 7 {
-		t.Fatalf("click on an unexpanded arc selects without folding: %v cursor=%d", m.bench.collapsed, m.bench.cursor)
-	}
-	m.clickOutlineRow(6)
-	if !m.bench.collapsed["v2"] {
-		t.Fatal("a volume holding unexpanded arcs still folds")
+	if !m.bench.collapsed["a2"] {
+		t.Fatalf("enter folds an arc: %v", m.bench.collapsed)
 	}
 	m.clickOutlineRow(2)
 	folded := m.outlineRows()
-	if !m.bench.collapsed["a1"] || len(folded) != 6 || !strings.HasSuffix(ansi.Strip(m.outlineRowLine(folded[2], false, 40)), "1/2") {
+	if !m.bench.collapsed["a1"] || len(folded) != 8 || !strings.HasSuffix(ansi.Strip(m.outlineRowLine(folded[2], false, 40)), "1/2") {
 		t.Fatalf("an arc folds its chapters: %v", m.bench.collapsed)
 	}
-	// 折叠行右端是「已入稿/章数」，窄栏里名字先占位置：两字卷名在最窄目录（27 列）也完整；
-	// 还没有章的不标。
+	// 折叠行右端是「已入稿/章数」，窄栏里名字先占位置：两字卷名在最窄目录（27 列）也完整。
 	m.bench.collapsed["v1"] = true
 	folded = m.outlineRows()
-	first, second := ansi.Strip(m.outlineRowLine(folded[1], false, 27)), ansi.Strip(m.outlineRowLine(folded[2], false, 27))
-	if !strings.HasPrefix(first, " ▸ 第 1 卷 · 漏根") || !strings.HasSuffix(first, "1/2") || ansi.StringWidth(first) != 27 ||
-		strings.Contains(second, "/") {
-		t.Fatalf("a folded volume keeps its name and right-aligns its progress: %q / %q", first, second)
+	first := ansi.Strip(m.outlineRowLine(folded[1], false, 27))
+	if !strings.HasPrefix(first, " ▸ 第 1 卷 · 漏根") || !strings.HasSuffix(first, "1/3") || ansi.StringWidth(first) != 27 {
+		t.Fatalf("a folded volume keeps its name and right-aligns its progress: %q", first)
 	}
 }
 
@@ -854,44 +845,43 @@ func TestMouseWheelScrollsAndClickSelectsOutline(t *testing.T) {
 	}
 }
 
-// 头部进度三态（D63）：固定篇幅给分母；AI 收官后给分母并注明；开放期是已入稿与已规划，篇幅
-// 不预计，上限不显示（D96）。
+// 头部进度三态（D98）：固定篇幅给分母；AI 收官后给分母并注明；开放期是已入稿与已规划，篇幅
+// 不预计。
 func TestProgressLabelFollowsLength(t *testing.T) {
 	for _, c := range []struct {
 		length novel.Length
 		want   string
 	}{
 		{novel.Length{Fixed: 8, Final: 8}, "已入稿 3 / 8 章"},
-		{novel.Length{Compass: &domainmodel.Compass{Ending: "e", Final: 40}, Final: 40}, "已入稿 3 / 40 章 · 收官"},
-		{novel.Length{Compass: &domainmodel.Compass{Ending: "e"}}, "已入稿 3 章 · 已规划 8"},
-		{novel.Length{Compass: &domainmodel.Compass{ScaleMax: 450, Ending: "e"}}, "已入稿 3 章 · 已规划 8"},
-		{novel.Length{}, "已入稿 3 章 · 篇幅待定"},
+		{novel.Length{Fixed: 8, Closed: true, Final: 8}, "已入稿 3 / 8 章"},
+		{novel.Length{Closed: true, Final: 40}, "已入稿 3 / 40 章 · 收官"},
+		{novel.Length{}, "已入稿 3 章 · 已规划 8"},
 	} {
 		if got := progressLabel(3, 8, c.length); got != c.want {
 			t.Fatalf("progress %+v = %q, want %q", c.length, got, c.want)
 		}
 	}
+	if got := progressLabel(3, 0, novel.Length{}); got != "已入稿 3 章 · 篇幅待定" {
+		t.Fatalf("unplanned progress = %q", got)
+	}
 }
 
-// 决定卡把罗盘变化说成人话：AI 申请超过护栏的篇幅上限时这正是等你裁决的内容（D96）；固定
-// 篇幅下罗盘只有终局方向，不出现「上限 0 章」。
+// 决定卡把罗盘变化说成人话：终局、走向与长线的变化。
 func TestCompassSummaryDescribesTheChange(t *testing.T) {
-	current := &domainmodel.Compass{ScaleMax: 450, Ending: "称帝"}
-	threaded := &domainmodel.Compass{ScaleMax: 450, Ending: "称帝", Threads: []domainmodel.StoryThread{{ID: "t1", Name: "王位", Question: "能否称帝"}}}
+	current := &domainmodel.Compass{Ending: "称帝", Roadmap: []string{"北伐"}}
+	threaded := &domainmodel.Compass{Ending: "称帝", Threads: []domainmodel.StoryThread{{ID: "t1", Name: "王位", Question: "能否称帝"}}}
 	for _, c := range []struct {
 		current *domainmodel.Compass
 		next    domainmodel.Compass
 		want    string
 	}{
-		{nil, domainmodel.Compass{ScaleMax: 450, Ending: "称帝"}, "篇幅上限 450 章 · 终局：称帝"},
+		{nil, domainmodel.Compass{Ending: "称帝", Roadmap: []string{"北伐", "定都"}}, "终局：称帝 · 走向：北伐；定都"},
 		{nil, domainmodel.Compass{Ending: "称帝"}, "终局：称帝"},
-		{current, domainmodel.Compass{ScaleMax: 600, Ending: "称帝"}, "篇幅上限 450 → 600 章"},
-		{current, domainmodel.Compass{ScaleMax: 450, Ending: "称帝", Final: 420}, "收官 420 章"},
-		{current, domainmodel.Compass{Ending: "归隐"}, "取消篇幅上限（原 450 章） · 终局：归隐"},
-		{&domainmodel.Compass{ScaleMax: 450, Ending: "称帝", Final: 400}, domainmodel.Compass{ScaleMax: 450, Ending: "称帝"}, "撤回收官（原 400 章）"},
+		{current, domainmodel.Compass{Ending: "称帝", Roadmap: []string{"南征"}}, "走向：南征"},
+		{current, domainmodel.Compass{Ending: "归隐", Roadmap: []string{"北伐"}}, "终局：归隐"},
 		{current, *current, "故事罗盘未变"},
 		// 长线（D91）：新立的、改了问题的、定下或改了作答章的。
-		{threaded, domainmodel.Compass{ScaleMax: 450, Ending: "称帝", Threads: []domainmodel.StoryThread{
+		{threaded, domainmodel.Compass{Ending: "称帝", Threads: []domainmodel.StoryThread{
 			{ID: "t1", Name: "王位", Question: "能否守住王位", Answer: "plan-9"},
 			{ID: "t2", Name: "旧债", Question: "父仇谁报"},
 		}}, "长线「王位」改问：能否守住王位 · 新立长线：旧债 · 定下作答章：王位"},

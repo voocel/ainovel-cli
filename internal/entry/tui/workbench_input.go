@@ -27,6 +27,7 @@ const benchHelp = `创作控制台
 不改了）。改错了跟主编说，它会查修改记录并撤销。
 
 /view                     全屏查看选中章（或全书）的完整依据
+/pack [install|use|clear] 查看、安装、按顺序启用或清空本书创作包
 /export <路径>            导出已确认正文（.txt 或 .epub）
 /model [角色]             切换连接 / 模型 / 思考强度（角色：architect、writer、editor、chief）
 /diag                     查看诊断
@@ -231,9 +232,7 @@ func (m model) enterPane() (tea.Model, tea.Cmd) {
 		rows := m.outlineRows()
 		if b.cursor >= 0 && b.cursor < len(rows) && rows[b.cursor].header() {
 			b.pinned = true
-			if rows[b.cursor].foldable() {
-				b.notice = m.toggleFold(rows[b.cursor].node.Node.ID)
-			}
+			b.notice = m.toggleFold(rows[b.cursor].node.Node.ID)
 			return m, nil
 		}
 	}
@@ -327,6 +326,7 @@ func init() {
 		{name: "export", usage: "<路径>", label: "导出", run: func(m model, arg string) (tea.Model, tea.Cmd) {
 			return m.submitExport(arg)
 		}},
+		{name: "pack", usage: "[操作]", label: "管理本书创作包", run: model.submitPack},
 		{name: "view", label: "完整详情", run: func(m model, _ string) (tea.Model, tea.Cmd) {
 			return m.openBody(m.detailReport()), nil
 		}},

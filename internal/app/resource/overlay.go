@@ -87,9 +87,10 @@ func (s *Catalog) SetProjectOverlay(ctx context.Context, command SetProjectOverl
 }
 
 type SetProjectAssetsCommand struct {
-	ProjectID string
-	ChangeID  string
-	UserID    string
+	KeepCreatorProfiles bool
+	ProjectID           string
+	ChangeID            string
+	UserID              string
 	// 引用 Revision 为 0 时固定为当前最新版本（用户启用即确认该版本，D31）；
 	// Packs 与 CreatorProfiles 同时为空时移除全部固定引用。
 	Packs           []PackRef
@@ -111,24 +112,14 @@ func (s *Catalog) SetProjectAssets(ctx context.Context, command SetProjectAssets
 		strings.TrimSpace(command.UserID) == "" || strings.TrimSpace(command.Reason) == "" || command.CreatedAt.IsZero() {
 		return ProjectAssetsResult{}, fmt.Errorf("assets change project, change, user, reason and time are required: %w", model.ErrInvalid)
 	}
-	refs := model.ProjectAssetRefs{}
-	for _, ref := range command.Packs {
-		// 浮动的官方包引用先同步到内置内容再固定（D65）。
-		if ref.ID == OfficialPackID && ref.Revision == model.InitialRevision {
-			pinned, err := s.official.Ensure(ctx, command.UserID, command.CreatedAt)
-			if err != nil {
-				return ProjectAssetsResult{}, err
-			}
-			refs.Packs = append(refs.Packs, pinned)
-			continue
-		}
-		// 启用前解析资产本体：既校验存在性，也把浮动引用固定到确认的版本。
-		pack, err := LoadPack(ctx, s.store, ref)
-		if err != nil {
-			return ProjectAssetsResult{}, fmt.Errorf("resolve pack %q: %w", ref.ID, err)
-		}
-		refs.Packs = append(refs.Packs, model.ProjectPackRef{ID: ref.ID, Revision: pack.Revision})
+	if command.KeepCreatorProfiles && len(command.CreatorProfiles) > 0 {
+		return ProjectAssetsResult{}, fmt.Errorf("cannot both keep and replace creator profiles: %w", model.ErrInvalid)
 	}
+	packs, err := s.official.PinPacks(ctx, command.Packs, command.UserID, command.CreatedAt)
+	if err != nil {
+		return ProjectAssetsResult{}, err
+	}
+	refs := model.ProjectAssetRefs{Packs: packs}
 	for _, ref := range command.CreatorProfiles {
 		profile, err := LoadCreatorProfile(ctx, s.store, ref)
 		if err != nil {
@@ -149,6 +140,13 @@ func (s *Catalog) SetProjectAssets(ctx context.Context, command SetProjectAssets
 		return ProjectAssetsResult{}, err
 	}
 	hasAssets := err == nil
+	if command.KeepCreatorProfiles && hasAssets {
+		var current model.ProjectAssetRefs
+		if err := json.Unmarshal(existing.Content, &current); err != nil {
+			return ProjectAssetsResult{}, fmt.Errorf("decode project assets: %w", err)
+		}
+		refs.CreatorProfiles = current.CreatorProfiles
+	}
 
 	var patch model.Patch
 	if len(refs.Packs) == 0 && len(refs.CreatorProfiles) == 0 {

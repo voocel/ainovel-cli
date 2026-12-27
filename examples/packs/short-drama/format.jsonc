@@ -1,0 +1,8 @@
+{
+  "id": "scene-format",
+  "checks": [
+    { "id": "scene-header", "type": "matches", "text": "(?m)^场次 +[0-9]+｜(内景|外景)｜[^｜\\r\\n]+｜[^\\r\\n]+" },
+    { "id": "action", "type": "matches", "text": "(?m)^△[ \\t　]*[^\\s　]" },
+    { "id": "dialogue", "type": "matches", "text": "(?m)^[\\p{L}0-9·]+(（[^）\\r\\n]+）)?：[ \\t　]*[^\\s　]" }
+  ]
+}

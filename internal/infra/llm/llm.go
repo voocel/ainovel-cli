@@ -75,6 +75,20 @@ func Structured(ctx context.Context, binding models.Binding, call Call, out any)
 	}
 }
 
+// Text 使用同一套流式调用与重试策略生成自由文本。
+func Text(ctx context.Context, binding models.Binding, system, input string) (string, litellm.Usage, error) {
+	request := binding.Chat.Request
+	request.Messages = []litellm.Message{litellm.System(system), litellm.UserText(input)}
+	response, err := complete(ctx, binding.Chat.Client, request, Call{})
+	if err != nil {
+		return "", litellm.Usage{}, err
+	}
+	if response.FinishReason != litellm.FinishReasonStop {
+		return "", response.Usage, fmt.Errorf("正文未正常结束，模型停止原因 %q", response.FinishReason)
+	}
+	return response.Text(), response.Usage, nil
+}
+
 // complete 发出一次调用：暂时性失败按 models.Retry 退避重发。
 func complete(ctx context.Context, client *litellm.Client, request litellm.Request, call Call) (*litellm.Response, error) {
 	policy := models.Retry()

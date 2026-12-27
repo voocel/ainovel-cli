@@ -16,6 +16,7 @@ import (
 const ManifestName = "pack.jsonc"
 
 type FileManifest struct {
+	model.PackOptions
 	ID         string            `json:"id"`
 	Version    string            `json:"version"`
 	Name       string            `json:"name"`
@@ -45,9 +46,18 @@ func LoadDirectory(dir string) (Loaded, error) {
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return Loaded{}, fmt.Errorf("pack path is not a directory: %w", model.ErrInvalid)
 	}
-	loaded, err := load(func(relative string) ([]byte, error) { return readAsset(root, relative) })
+	files := make(map[string]os.FileInfo)
+	loaded, err := load(func(relative string) ([]byte, error) { return readAsset(root, relative, files) })
 	if err != nil {
 		return Loaded{}, err
+	}
+	// 本地文件还可能通过大小写不同的路径或硬链接被重复引用。
+	for _, eval := range loaded.Manifest.Evals {
+		for name, info := range files {
+			if name != eval && os.SameFile(info, files[eval]) {
+				return Loaded{}, fmt.Errorf("评测文件 %q 与资源 %q 指向同一个文件: %w", eval, name, model.ErrInvalid)
+			}
+		}
 	}
 	loaded.Root = root
 	return loaded, nil
@@ -81,13 +91,14 @@ func load(read func(relative string) ([]byte, error)) (Loaded, error) {
 	if strings.TrimSpace(manifest.ID) == "" || strings.TrimSpace(manifest.Version) == "" || strings.TrimSpace(manifest.Name) == "" {
 		return Loaded{}, fmt.Errorf("pack id, version and name are required: %w", model.ErrInvalid)
 	}
-	if err := validateFileList(manifest.Rules, manifest.References, manifest.Templates, manifest.Evals); err != nil {
+	if err := manifest.validateFiles(); err != nil {
 		return Loaded{}, err
 	}
 
 	loaded := Loaded{
 		Manifest: model.PackManifest{
-			ID: manifest.ID, Version: manifest.Version, Name: manifest.Name,
+			PackOptions: manifest.PackOptions,
+			ID:          manifest.ID, Version: manifest.Version, Name: manifest.Name,
 			PromptOverlays: make(map[string]string, len(manifest.Prompts)),
 			References:     append([]string(nil), manifest.References...),
 			ReferenceData:  make(map[string]string, len(manifest.References)),
@@ -137,7 +148,6 @@ func load(read func(relative string) ([]byte, error)) (Loaded, error) {
 	if _, err := ParseEvals(loaded.Manifest); err != nil {
 		return Loaded{}, err
 	}
-	slices.Sort(loaded.Manifest.Rules)
 	slices.Sort(loaded.Manifest.References)
 	slices.Sort(loaded.Manifest.Templates)
 	slices.Sort(loaded.Manifest.Evals)
@@ -156,7 +166,7 @@ func finalizeLoaded(loaded Loaded) (Loaded, error) {
 	return loaded, nil
 }
 
-func readAsset(root, relative string) ([]byte, error) {
+func readAsset(root, relative string, files map[string]os.FileInfo) ([]byte, error) {
 	if strings.TrimSpace(relative) == "" || filepath.IsAbs(relative) {
 		return nil, fmt.Errorf("pack asset path %q is invalid: %w", relative, model.ErrInvalid)
 	}
@@ -183,6 +193,7 @@ func readAsset(root, relative string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("pack asset %q is not a regular file: %w", relative, model.ErrInvalid)
 	}
+	files[filepath.ToSlash(relative)] = info
 	content, err := os.ReadFile(target)
 	if err != nil {
 		return nil, fmt.Errorf("read pack asset %q: %w", relative, err)
@@ -190,15 +201,23 @@ func readAsset(root, relative string) ([]byte, error) {
 	return content, nil
 }
 
-func validateFileList(lists ...[]string) error {
+func (m FileManifest) validateFiles() error {
 	seen := make(map[string]struct{})
-	for _, list := range lists {
+	for _, list := range [][]string{m.Rules, m.References, m.Templates, m.Evals} {
 		for _, name := range list {
 			key := filepath.Clean(name)
 			if _, ok := seen[key]; ok {
 				return fmt.Errorf("pack asset %q is listed more than once: %w", name, model.ErrInvalid)
 			}
 			seen[key] = struct{}{}
+		}
+	}
+	// 多个槽位可以复用同一份提示，但不能引用仅供本地核对的评测文件。
+	for slot, prompt := range m.Prompts {
+		for _, eval := range m.Evals {
+			if filepath.Clean(prompt) == filepath.Clean(eval) {
+				return fmt.Errorf("提示槽位 %q 与评测共用了文件 %q: %w", slot, eval, model.ErrInvalid)
+			}
 		}
 	}
 	return nil

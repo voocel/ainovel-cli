@@ -355,6 +355,20 @@ func (m model) updateWorkbench(message tea.Msg) (tea.Model, tea.Cmd) {
 func (m model) applyWorkbench(message tea.Msg) (tea.Model, tea.Cmd) {
 	bench := &m.bench
 	switch message := message.(type) {
+	case packDoneMsg:
+		if message.gen != bench.gen {
+			return m, nil
+		}
+		if message.err != nil {
+			bench.err = message.err.Error()
+			return m, nil
+		}
+		bench.err = ""
+		if message.body != "" {
+			return m.openBody(message.body), nil
+		}
+		bench.notice = message.notice
+		return m, m.refreshBenchCmd()
 	case exportDoneMsg:
 		if message.gen != bench.gen {
 			return m, nil

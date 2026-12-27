@@ -1,0 +1,16 @@
+{
+  "id": "official-pace",
+  "version": "1",
+  "name": "快节奏爽文",
+  "category": "技法",
+  "description": "缩短等待，用行动、反击和结果兑现期待。",
+  "prompts": {
+    "writer.chapter_plan": "chapter_plan.md",
+    "writer.chapter_draft": "chapter_draft.md"
+  },
+  "review": {
+    "focus": [
+      "铺垫过的期待是否得到实际回报，是否靠反复打断拖延结果？"
+    ]
+  }
+}

@@ -296,19 +296,19 @@ func BenchmarkProseExtractorByteWise(b *testing.B) {
 }
 
 // 规划提交里各类条目混排，字符串里夹着括号、引号与 \u 转义：任何切分都交出同样的条目。
-const planPayload = `{"reason":"首次规划","compass":{"ending":"他终于寄出那封\"不该寄的信\"","scale_max":450},` +
-	`"volumes":[{"volume":1,"title":"未寄出的信","summary":"邮差替亡者送信。\n他想起自己的过去。"}],` +
-	`"arcs":[{"arc":1,"volume":1,"title":"雨夜","summary":"第一封 {信} 抵达]"}],` +
-	`"chapters":[{"chapter":1,"arc":1,"title":"无人签收","summary":"没有邮戳的信"},{"chapter":2,"arc":1,"title":"雨夜来客"}],` +
+const planPayload = `{"reason":"首次规划","compass":{"ending":"他终于寄出那封\"不该寄的信\"","roadmap":["北上寻人","归乡"]},` +
+	`"add_volumes":[{"volume":1,"title":"未寄出的信","summary":"邮差替亡者送信。\n他想起自己的过去。"}],` +
+	`"add_arcs":[{"arc":1,"volume":1,"title":"雨夜","summary":"第一封 {信} 抵达]","finale":true}],` +
+	`"add_chapters":[{"chapter":1,"arc":1,"title":"无人签收","summary":"没有邮戳的信"}],"edit_chapters":[{"chapter":2,"title":"雨夜来客"}],` +
 	`"entities":[{"name":"陈渡","kind":"character","aliases":["邮差","\u9648\u6e21\u54e5"]},{"name":"镇邮局","kind":"location"}],` +
-	`"facts":[{"subject":"陈渡","predicate":"state.job","value":"邮差"},{"subject":"钥匙","predicate":"foreshadow.origin","value":"来历不明","resolved":true}],` +
-	`"confirm_facts":[{"subject":"陈渡","predicate":"state.age"}],` +
-	`"remove_facts":[{"subject":"陈渡","predicate":"state.home"}]}`
+	`"facts":[{"action":"set","subject":"陈渡","predicate":"state.job","value":"邮差"},{"action":"set","subject":"钥匙","predicate":"foreshadow.origin","value":"来历不明","resolved":true},` +
+	`{"action":"keep","subject":"陈渡","predicate":"state.age"},` +
+	`{"action":"remove","subject":"陈渡","predicate":"state.home"}]}`
 
 var planLines = []liveLine{
-	{sectionOutline, `故事罗盘 · 终局：他终于寄出那封"不该寄的信" · 上限 450 章`},
+	{sectionOutline, `故事罗盘 · 终局：他终于寄出那封"不该寄的信" · 走向：北上寻人；归乡`},
 	{sectionOutline, "第 1 卷 · 未寄出的信 —— 邮差替亡者送信。 他想起自己的过去。"},
-	{sectionOutline, "第 1 个故事弧 · 雨夜 —— 第一封 {信} 抵达]"},
+	{sectionOutline, "第 1 个故事弧（终章） · 雨夜 —— 第一封 {信} 抵达]"},
 	{sectionOutline, "第 1 章 · 无人签收 —— 没有邮戳的信"},
 	{sectionOutline, "第 2 章 · 雨夜来客"},
 	{sectionCanon, "陈渡（人物） 又名 邮差、陈渡哥"},
@@ -353,11 +353,11 @@ func TestArgExtractorDropsOversizeItemAndStopsOnMalformedInput(t *testing.T) {
 	spec := streamSpecs(nil)[prompt.ToolProposalSubmit]
 	e := newArgExtractor(tapTree(spec.text, spec.itemPaths()))
 	huge := strings.Repeat("长", maxTapItemSize)
-	got := feedLines(spec, e, `{"chapters":[{"chapter":1,"title":"`+huge+`"},{"chapter":2,"title":"雨夜来客"}]`)
+	got := feedLines(spec, e, `{"add_chapters":[{"chapter":1,"title":"`+huge+`"},{"chapter":2,"title":"雨夜来客"}]`)
 	if !slices.Equal(got, []liveLine{{sectionOutline, "第 2 章 · 雨夜来客"}}) {
 		t.Fatalf("oversize item = %q", got)
 	}
-	if got := feedLines(spec, e, `]]{"chapters":[{"chapter":3,"title":"回信"}]}`); len(got) != 0 {
+	if got := feedLines(spec, e, `]]{"add_chapters":[{"chapter":3,"title":"回信"}]}`); len(got) != 0 {
 		t.Fatalf("failed extractor emitted %q", got)
 	}
 }
@@ -404,7 +404,7 @@ func TestToolDetailNamesTheTarget(t *testing.T) {
 
 func FuzzArgItems(f *testing.F) {
 	f.Add(planPayload, 17)
-	f.Add(`{"chapters":[{"chapter":1,"title":"\ud83d"}]}`, 5)
+	f.Add(`{"add_chapters":[{"chapter":1,"title":"\ud83d"}]}`, 5)
 	f.Add("\xff{[\"", 2)
 	spec := streamSpecs(nil)[prompt.ToolProposalSubmit]
 	f.Fuzz(func(t *testing.T, payload string, split int) {

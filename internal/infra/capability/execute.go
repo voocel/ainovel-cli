@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -22,6 +23,38 @@ import (
 // p99 为 8）；每回合都重发整段上下文，空转的花费随回合数平方增长——厂商把工具调用发坏时，
 // agentcore 默认的 100 回合一次执行就烧掉了近两千万 token。
 const taskTurns = 30
+
+// contextMessages 把动态尾部按层分成几条用户消息（D100）：书级规则与全书层一条，弧层每条
+// 记录一条，本章层与任务一条。相邻任务逐字共用前面几条；消息结尾是各家都会查缓存的位置
+// （OpenAI 查最近 20 个消息结尾，Anthropic 从断点往回查 20 块），共用段的最后一条另带缓存
+// 断点，供只认显式断点的提供方写入。suffix 接在最后一条之后。
+func contextMessages(tail, suffix string) ([]agentcore.Message, error) {
+	shared, rest, err := prompt.SplitTail(tail)
+	if err != nil {
+		return nil, err
+	}
+	messages := make([]agentcore.Message, 0, len(shared)+1)
+	for i, segment := range shared {
+		text := litellm.TextBlock{Text: segment}
+		if i == len(shared)-1 {
+			text.Cache = &litellm.CacheControl{}
+		}
+		messages = append(messages, agentcore.User(text))
+	}
+	return append(messages, agentcore.UserText(rest+suffix)), nil
+}
+
+// uncached 去掉恢复的历史里的缓存断点：断点只属于当次请求的共用层（D100），带回来的
+// 旧断点会叠在新断点之上，超出厂商的上限（Anthropic 4 个）。
+func uncached(message agentcore.Message) agentcore.Message {
+	for i, block := range message.Blocks {
+		if text, ok := block.(litellm.TextBlock); ok && text.Cache != nil {
+			text.Cache = nil
+			message.Blocks[i] = text
+		}
+	}
+	return message
+}
 
 func (r *Runtime) Execute(ctx context.Context, operation model.Operation) (model.OperationOutcome, error) {
 	if !r.Bound() {
@@ -86,8 +119,9 @@ func (r *Runtime) Execute(ctx context.Context, operation model.Operation) (model
 	if err != nil {
 		return model.OperationOutcome{}, err
 	}
-	// 会话血统混入模型配置摘要：换模型或思考强度后的尝试是新会话（§7 缓存纪律）。
-	cacheKey, err := prompt.CacheKey(operation.Target.ID, compiled.WorkerProfile, compiled.ProfileDigest, operation.ID+":"+binding.Digest)
+	// 缓存键标识共用的前缀（D100）：同一本书、同一 Worker、同一稳定前缀与模型配置的任务共用
+	// 全书层与弧层，应落到同一处缓存；换模型或思考强度即换键（§7.4 缓存纪律）。
+	cacheKey, err := prompt.CacheKey(operation.Target.ID, compiled.WorkerProfile, compiled.PromptDigest, binding.Digest)
 	if err != nil {
 		return model.OperationOutcome{}, err
 	}
@@ -106,29 +140,37 @@ func (r *Runtime) Execute(ctx context.Context, operation model.Operation) (model
 	if err != nil {
 		return model.OperationOutcome{}, err
 	}
+	if err := r.prepareRevisionDraft(ctx, operation, task, workspaceArtifacts); err != nil {
+		return model.OperationOutcome{}, err
+	}
 	if resumed := resumedProgress(len(recoveredMessages), len(workspaceArtifacts)); resumed != "" {
 		r.publishNotice(operation, activity.ToneRetry, resumed)
 	}
 	// 恢复提示只能追加在完整任务上下文之后，不得替换 Dynamic Tail：restart 的
 	// 新任务同样必须拿到 project_rules、story_context 与 operation_task。
-	promptText := compiled.DynamicTail
+	var resume string
 	if len(recoveredMessages) > 0 || len(workspaceArtifacts) > 0 || lastFailure != "" {
-		promptText = fmt.Sprintf(
-			"%s\n\n继续已有 Operation 工作区：当前是第 %d 次尝试，已恢复 %d 条消息和 %d 个工件。从已有工件继续，不要从头重写。",
-			compiled.DynamicTail, operation.Attempt, len(recoveredMessages), len(workspaceArtifacts),
+		resume = fmt.Sprintf(
+			"\n\n继续已有 Operation 工作区：当前是第 %d 次尝试，已恢复 %d 条消息和 %d 个工件。从已有工件继续，不要从头重写。",
+			operation.Attempt, len(recoveredMessages), len(workspaceArtifacts),
 		)
 	}
 	// 重开的会话必须知道上次为什么失败（D56）：否则只是换个尝试号重复同样的错。
 	if lastFailure != "" {
-		promptText += fmt.Sprintf("\n上一次尝试失败原因：%s。先针对这个原因修正，再继续。", lastFailure)
+		resume += fmt.Sprintf("\n上一次尝试失败原因：%s。先针对这个原因修正，再继续。", lastFailure)
+		if operation.Kind == model.OperationRewriteChapter || operation.Kind == model.OperationReworkChapter {
+			resume += "\n用 authority_read 回查本次修改的章，仅逐条处理该章 facts，不要把前文同名事实抄进来。"
+		}
 	}
 
 	executionCtx, stopExecution := context.WithCancelCause(ctx)
 	defer stopExecution(nil)
 	stream := newLiveStream(task) // 随本次执行生灭：流式工具调用的身份与参数流的提取状态
 	var end agentcore.RunEnd
+	var toolFailure string
+	var lastStop string
 	config := agentcore.Config{
-		Model:      binding.Routed(cacheKey, ""),
+		Model:      binding.Routed(cacheKey, cacheKey),
 		System:     []litellm.Block{litellm.TextBlock{Text: compiled.StablePrefix, Cache: &litellm.CacheControl{}}},
 		Tools:      tools,
 		Middleware: []agentcore.ToolMiddleware{submissionGuard(stopExecution)},
@@ -150,6 +192,13 @@ func (r *Runtime) Execute(ctx context.Context, operation model.Operation) (model
 				}, messageUsage(e.Message.Usage), toolErrors(e.Message)); err != nil {
 					return err
 				}
+				if result, ok := e.Message.ToolResult(); ok {
+					lastStop = ""
+					toolFailure = ""
+					if result.IsError {
+						toolFailure = agentcore.Message{Blocks: result.Content}.Text()
+					}
+				}
 			case agentcore.RunEnd:
 				end = e
 			}
@@ -161,10 +210,26 @@ func (r *Runtime) Execute(ctx context.Context, operation model.Operation) (model
 			if submitted != nil || verdict != nil {
 				return nil, nil
 			}
+			// 明确报告无法继续才结束。模型也可能只是在询问能否修订，仍应让它自纠。
+			reply := strings.TrimSpace(info.Message.Text())
+			if strings.HasPrefix(reply, "工具错误") || reply != "" && reply == lastStop {
+				if toolFailure != "" {
+					return nil, fmt.Errorf("%w：%s", model.ErrSubmissionBlocked, toolFailure)
+				}
+				return nil, fmt.Errorf("%w：%s", model.ErrSubmissionBlocked, reply)
+			}
+			lastStop = reply
 			return []agentcore.Message{agentcore.UserText(stopReminder(wantsVerdict, info.Message))}, nil
 		},
 	}
-	_, executionErr := agentcore.Run(executionCtx, config, recoveredMessages, agentcore.UserText(promptText))
+	prompts, err := contextMessages(compiled.DynamicTail, resume)
+	if err != nil {
+		return model.OperationOutcome{}, err
+	}
+	_, executionErr := agentcore.Run(executionCtx, config, recoveredMessages, prompts...)
+	if errors.Is(executionErr, agentcore.ErrMaxTurns) {
+		return model.OperationOutcome{}, fmt.Errorf("%w：%w", model.ErrSubmissionBlocked, executionErr)
+	}
 	if executionErr != nil {
 		return model.OperationOutcome{}, models.Classify(executionErr)
 	}
@@ -188,10 +253,11 @@ func (r *Runtime) Execute(ctx context.Context, operation model.Operation) (model
 // 被截断：中转常把截断报成正常结束，agentcore 的续写接不住，这里让它接着已有的分析行动，
 // 而不是从头审题再想一遍。
 func stopReminder(wantsVerdict bool, last agentcore.Message) string {
-	next := "任务尚未形成 Proposal。请继续使用工作区工具完成候选，并调用 proposal_submit；如无法完成，明确返回工具错误。"
+	next := "任务尚未形成 Proposal。请继续使用工作区工具完成候选，并调用 proposal_submit。被拒的提交没有生效，按报错修正参数后重新提交，无需请求许可。"
 	if wantsVerdict {
-		next = "任务尚未提交裁定。请完成审阅并调用 verdict_submit 提交覆盖请求范围的结构化裁定；如无法完成，明确返回工具错误。"
+		next = "任务尚未提交裁定。引句不符时用 authority_read 回查原文。修正后重新调用 verdict_submit，提交覆盖请求范围的结构化裁定。"
 	}
+	next += "确实无法完成时，以“工具错误：”开头报告原因并停止。"
 	if last.Text() == "" && last.Reasoning() != "" {
 		return "上一条回复只有思考、没有输出，多半在思考中途被截断。不要从头重新审题，接着已有的分析直接调用工具。" + next
 	}
@@ -453,10 +519,18 @@ func (r *Runtime) restoreMessages(ctx context.Context, operation model.Operation
 		return nil, "", err
 	}
 	var lastFailure string
+	var blockedThrough int
 	for _, attempt := range attempts {
 		if attempt.Attempt < operation.Attempt && attempt.Outcome == model.OperationFailed && !attempt.LeaseExpired && !attempt.FailureCode.ModelService() {
 			lastFailure = attempt.Error
+			// 受阻后显式续跑只带回草稿与失败原因，原对话仍保留在诊断记录中。
+			if attempt.FailureCode == model.FailureSubmissionBlocked {
+				blockedThrough = max(blockedThrough, attempt.Attempt)
+			}
 		}
+	}
+	if blockedThrough == operation.Attempt-1 {
+		return nil, lastFailure, nil
 	}
 	entries, err := r.store.ListTranscript(ctx, operation.ID)
 	if err != nil {
@@ -464,14 +538,14 @@ func (r *Runtime) restoreMessages(ctx context.Context, operation model.Operation
 	}
 	messages := make([]agentcore.Message, 0, len(entries))
 	for _, entry := range entries {
-		if entry.Attempt >= operation.Attempt || entry.Kind != model.TranscriptMessage {
+		if entry.Attempt <= blockedThrough || entry.Attempt >= operation.Attempt || entry.Kind != model.TranscriptMessage {
 			continue
 		}
 		var message agentcore.Message
 		if err := json.Unmarshal(entry.Payload, &message); err != nil {
 			return nil, "", fmt.Errorf("restore transcript entry %d: %w", entry.Sequence, err)
 		}
-		messages = append(messages, message)
+		messages = append(messages, uncached(message))
 	}
 	return messages, lastFailure, nil
 }

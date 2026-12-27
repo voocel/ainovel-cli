@@ -50,6 +50,41 @@ func TestRuntimePersistsSubmissionFailureAndRetainsDraft(t *testing.T) {
 	}
 }
 
+func TestRepeatedStopWithoutToolProgress(t *testing.T) {
+	ctx := t.Context()
+	s, op := runningWriterWithDraft(t, ctx)
+	stop := litellmtest.Text("无法提交，请检查草稿。")
+	llm := litellmtest.New(stop, stop)
+	_, err := boundRuntime(s, testChat(llm)).Execute(ctx, op)
+	if !errors.Is(err, model.ErrSubmissionBlocked) || len(llm.Requests()) != 2 {
+		t.Fatalf("calls=%d error=%v", len(llm.Requests()), err)
+	}
+}
+
+func TestSubmissionErrorStopsAndResumesFromDraft(t *testing.T) {
+	ctx := t.Context()
+	s, op := runningWriterWithDraft(t, ctx)
+	llm := litellmtest.New(callReply("bad", prompt.ToolProposalSubmit,
+		json.RawMessage(`{"reason":"提交","facts":[{"subject":"路人","predicate":"event.arrival","value":"抵达"}]}`)),
+		litellmtest.Text("工具错误：无法提交"))
+	r := boundRuntime(s, testChat(llm))
+	_, err := r.Execute(ctx, op)
+	if !errors.Is(err, model.ErrSubmissionBlocked) || !strings.Contains(err.Error(), "实体「路人」不存在") || len(llm.Requests()) != 2 {
+		t.Fatalf("calls=%d error=%v", len(llm.Requests()), err)
+	}
+	if _, err := s.FailOperation(ctx, op.ID, op.Attempt, model.FailureCodeFor(err), err.Error(), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	op.Attempt++
+	history, cause, err := r.restoreMessages(ctx, op)
+	if err != nil || len(history) != 0 || !strings.Contains(cause, "路人") {
+		t.Fatalf("recovered %d messages, cause=%s, err=%v", len(history), cause, err)
+	}
+	if _, err := s.GetWorkspaceArtifact(ctx, op.ID, workspace.ChapterKey); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // 模型没提交就想停：提醒它继续，而不是以"没有 Proposal"收场；每次回应的用量都计入尝试摘要。
 func TestRuntimeRemindsToSubmitBeforeStopping(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

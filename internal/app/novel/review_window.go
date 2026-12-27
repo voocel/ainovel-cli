@@ -21,11 +21,13 @@ import (
 // requirement 是一项要核验的要求：用户要求、意图条目或收官要求。
 type requirement struct {
 	model.Requirement
-	scope     string // 用户要求的作用域（故事语言，全书为空），扩窗时随原文交给规划安排落点
-	covers    func(number int) bool
-	end       int  // 作用域末章；0 表示尚未确定
-	universal bool // 禁止项：每个窗口都必须给出结论
-	finale    bool // 收官要求：落点就是末章，扩窗无需安排
+	scope       string // 用户要求的作用域（故事语言，全书为空），扩窗时随原文交给规划安排落点
+	covers      func(number int) bool
+	end         int    // 作用域末章；0 表示尚未确定
+	universal   bool   // 禁止项：每个窗口都必须给出结论
+	finale      bool   // 收官要求：落点就是末章，扩窗无需安排
+	answer      bool   // 作答或指定事件按该章当前裁定核验
+	instruction string // 时序核验说明，只随审阅发送
 }
 
 // requirements 列出当前要核验的全部要求：意图条目、收官要求在前，用户要求按 ID。
@@ -45,6 +47,10 @@ func requirements(project projectdoc.Snapshot, final int) (list []requirement, d
 	}
 	for i, text := range project.Intent.Forbidden {
 		add(requirement{Requirement: model.Requirement{ID: intentRequirementID("forbidden", i, text), Text: text}, covers: whole, end: final, universal: true})
+	}
+	list = append(list, milestoneRequirements(project.Intent.Premise, final)...)
+	if project.Compass != nil {
+		list = append(list, answerRequirements(project.Compass, plans)...)
 	}
 	if final > 0 {
 		add(finaleRequirement(project, final))
@@ -202,13 +208,17 @@ func CurrentVerdicts(verdicts []StoredVerdict) map[string]*StoredVerdict {
 
 // reviewLedger 是审阅闸门的推导视图：已写章节前缀、每章当前裁定与要求集合。
 type reviewLedger struct {
-	chapters  []model.ManuscriptChapter // 按计划顺序连续已写的章节，下标+1 即章号
-	arcs      []string                  // 按计划顺序每章所属的故事弧，含未写章节
-	numbers   map[string]int
-	current   map[string]*StoredVerdict
-	effective map[string]model.ReviewVerdict // 裁定 Key → 生效形态
-	reqs      []requirement
-	dropped   []model.Directive // 作用域落在全书之外的用户要求
+	premise     model.Requirement
+	compass     *model.Compass
+	plans       []model.PlanNode
+	chapters    []model.ManuscriptChapter // 按计划顺序连续已写的章节，下标+1 即章号
+	arcs        []string                  // 按计划顺序每章所属的故事弧，含未写章节
+	numbers     map[string]int
+	current     map[string]*StoredVerdict
+	effective   map[string]model.ReviewVerdict // 裁定 Key → 生效形态
+	reqs        []requirement
+	checkpoints map[int]bool      // 跨过用户指定的时间界线前先审完前文
+	dropped     []model.Directive // 作用域落在全书之外的用户要求
 	// 上一轮（基线已失效）的裁定（D68）：每章最近一份及其生效形态，与已写正文的当前
 	// revision 对照，判断该章正文是否未变。
 	prior          map[string]*StoredVerdict
@@ -218,16 +228,26 @@ type reviewLedger struct {
 
 func newReviewLedger(project projectdoc.Snapshot, final int, verdicts []StoredVerdict) reviewLedger {
 	ledger := reviewLedger{
+		checkpoints: make(map[int]bool),
+		compass:     project.Compass, plans: model.ChapterPlansInOrder(project.Plan),
 		numbers: make(map[string]int), current: CurrentVerdicts(verdicts),
 		effective: make(map[string]model.ReviewVerdict, len(verdicts)),
 	}
 	ledger.reqs, ledger.dropped = requirements(project, final)
+	if project.Intent.Premise != "" {
+		ledger.premise = premiseCheck(project.Intent.Premise)
+	}
+	for _, r := range ledger.reqs {
+		if r.instruction != "" && !r.answer {
+			ledger.checkpoints[r.end] = true
+		}
+	}
 	for _, stored := range verdicts {
 		ledger.effective[stored.Key] = stored.Effective()
 	}
 	written := manuscriptsByPlanNode(project.Manuscript)
 	prefix := true
-	for index, plan := range model.ChapterPlansInOrder(project.Plan) {
+	for index, plan := range ledger.plans {
 		ledger.arcs = append(ledger.arcs, plan.ParentID)
 		chapter, ok := written[plan.ID]
 		if !ok {
@@ -422,7 +442,7 @@ func (l reviewLedger) priorBlocking(chapterID string) []model.ReviewFinding {
 		if finding.ChapterID != chapterID || finding.Severity != model.FindingBlocking {
 			continue
 		}
-		if finding.Requirement == "" || slices.ContainsFunc(l.reqs, func(r requirement) bool { return r.ID == finding.Requirement }) {
+		if finding.Requirement == "" || finding.Requirement == l.premise.ID || slices.ContainsFunc(l.reqs, func(r requirement) bool { return r.ID == finding.Requirement }) {
 			findings = append(findings, finding)
 		}
 	}
@@ -442,6 +462,9 @@ func (l reviewLedger) chunk(i, limit int) (ids []string, closed bool) {
 		}
 		ids = append(ids, chapter.ID)
 		total, longest = total+runes, max(longest, runes)
+		if l.checkpoints[i+j+1] {
+			return ids, true
+		}
 	}
 	arcEnds := limit < len(l.arcs) && l.arcs[limit] != l.arcs[i]
 	return ids, arcEnds || total+longest > derive.ReviewTextBudget
@@ -468,25 +491,48 @@ func (l reviewLedger) settledThrough(limit int) int {
 func (l reviewLedger) window(chapters []string) []model.Requirement {
 	var list []model.Requirement
 	for _, r := range l.reqs {
-		hit, closes := false, false
+		var covered []string
+		closes := false
 		for _, id := range chapters {
 			number := l.numbers[id]
-			hit = hit || r.covers(number)
+			if r.covers(number) {
+				covered = append(covered, id)
+			}
 			closes = closes || (r.end != 0 && r.end == number)
 		}
-		if !hit {
+		if len(covered) == 0 {
 			continue
 		}
 		item := r.Requirement
-		item.Settle = r.universal || (closes && !l.satisfied(r))
+		if r.instruction != "" {
+			item.Text = r.scope + "。" + r.instruction + r.Text
+		}
+		if len(covered) < len(chapters) && !r.answer && !r.finale {
+			item.ChapterIDs = covered
+		}
+		item.Settle = r.universal || r.answer || (closes && !l.satisfied(r))
+		if r.answer || (r.finale && item.Settle) {
+			item.RequireQuote = true
+			item.AnswerChapterID = l.chapters[r.end-1].ID
+		}
 		list = append(list, item)
+	}
+	list = append(list, l.observations(chapters)...)
+	if l.premise.ID != "" {
+		list = append(list, l.premise)
 	}
 	return list
 }
 
-// satisfied 是单调证据：任一有效裁定在作用域内判过满足即成立——基线成立说明它审过的
-// 正文未变，结论持续有效，同一 Revision 内只增不减。
+// 长线作答只认指定章的当前裁定。其他要求只需作用域内任一有效裁定判过满足。
 func (l reviewLedger) satisfied(r requirement) bool {
+	if r.answer {
+		if r.end > len(l.chapters) {
+			return false
+		}
+		stored := l.current[l.chapters[r.end-1].ID]
+		return stored != nil && l.effective[stored.Key].CheckStatus(r.ID) == model.CheckSatisfied
+	}
 	for _, verdict := range l.effective {
 		if verdict.CheckStatus(r.ID) != model.CheckSatisfied {
 			continue
@@ -547,11 +593,11 @@ func (l reviewLedger) notes(covered int) []string {
 
 // pending 列出扩窗时仍待兑现的要求：未满足、作用域越过已覆盖章节；禁止项与收官要求
 // 除外（收官由罗盘与上下文里的未回收伏笔引导，不重复占用预算）。用户要求附带作用域，
-// 规划据此安排落点、定收官章数时不让它落空。
+// 规划据此安排落点、收官时不让它落空。
 func (l reviewLedger) pending(covered int) []string {
 	var texts []string
 	for _, r := range l.reqs {
-		if r.universal || r.finale || (r.end != 0 && r.end <= covered) || l.satisfied(r) {
+		if r.universal || r.finale || r.answer || r.instruction != "" || (r.end != 0 && r.end <= covered) || l.satisfied(r) {
 			continue
 		}
 		if r.scope != "" {
@@ -573,6 +619,9 @@ func reviewOperationID(runID string, revision model.Revision, input model.Review
 	}
 	for _, r := range input.Requirements {
 		fmt.Fprintf(&identity, "%s\x00%t\x00", r.ID, r.Settle)
+		for _, id := range r.ChapterIDs {
+			fmt.Fprintf(&identity, "scope\x00%s\x00", id)
+		}
 	}
 	for _, id := range input.Reviewed {
 		fmt.Fprintf(&identity, "reviewed\x00%s\x00", id)

@@ -39,15 +39,15 @@ func TestOfficialEnsureCommitsOnlyWhenContentChanges(t *testing.T) {
 	authorityStore, changes := openOfficialStore(t)
 	now := time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
 
-	first, err := NewOfficial(authorityStore, changes, officialSource("用场景推进")).Ensure(ctx, "user-1", now)
+	first, err := NewOfficial(authorityStore, changes, PackSources{"official": officialSource("用场景推进")}).ensure(ctx, "official", "user-1", now)
 	if err != nil || first != (model.ProjectPackRef{ID: OfficialPackID, Revision: 1}) {
 		t.Fatalf("first ensure = %#v, %v", first, err)
 	}
-	again, err := NewOfficial(authorityStore, changes, officialSource("用场景推进")).Ensure(ctx, "user-2", now.Add(time.Hour))
+	again, err := NewOfficial(authorityStore, changes, PackSources{"official": officialSource("用场景推进")}).ensure(ctx, "official", "user-2", now.Add(time.Hour))
 	if err != nil || again != first {
 		t.Fatalf("unchanged ensure = %#v, %v", again, err)
 	}
-	updated, err := NewOfficial(authorityStore, changes, officialSource("用场景推进，前情不复述")).Ensure(ctx, "user-1", now.Add(2*time.Hour))
+	updated, err := NewOfficial(authorityStore, changes, PackSources{"official": officialSource("用场景推进，前情不复述")}).ensure(ctx, "official", "user-1", now.Add(2*time.Hour))
 	if err != nil || updated.Revision != 2 {
 		t.Fatalf("changed ensure = %#v, %v", updated, err)
 	}
@@ -62,9 +62,9 @@ func TestOfficialPackIsEnabledForNewBooksAndReserved(t *testing.T) {
 	ctx := context.Background()
 	authorityStore, changes := openOfficialStore(t)
 	now := time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
-	official := NewOfficial(authorityStore, changes, officialSource("用场景推进"))
+	official := NewOfficial(authorityStore, changes, PackSources{"official": officialSource("用场景推进")})
 	projects := projectdoc.New(authorityStore, changes, official)
-	catalog := New(authorityStore, changes, projects, official, nil)
+	catalog := New(authorityStore, changes, projects, official, nil, nil)
 
 	project, err := projects.CreateProject(ctx, projectdoc.CreateProjectCommand{
 		ProjectID: "book-1", ChangeID: "create", UserID: "user-1", Reason: "创建作品",
@@ -77,7 +77,7 @@ func TestOfficialPackIsEnabledForNewBooksAndReserved(t *testing.T) {
 		t.Fatalf("new book assets = %#v", project.Assets)
 	}
 
-	official.source = officialSource("用场景推进，前情不复述")
+	official.sources["official"] = officialSource("用场景推进，前情不复述")
 	result, err := catalog.SetProjectAssets(ctx, SetProjectAssetsCommand{
 		ProjectID: "book-1", ChangeID: "upgrade", UserID: "user-1",
 		Packs: []PackRef{{ID: OfficialPackID}}, Reason: "升级官方包", CreatedAt: now.Add(time.Hour),

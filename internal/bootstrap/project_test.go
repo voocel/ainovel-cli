@@ -97,6 +97,65 @@ func TestCreateProjectAndStartOperationFreezeExecutionProfile(t *testing.T) {
 	}
 }
 
+func TestPackLibraryLifecycle(t *testing.T) {
+	ctx, now := t.Context(), testTime()
+	app := newTestApp(openTestStore(t))
+	catalog := app.Resources
+	library, err := catalog.ListPacks(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, preset := range library.Presets {
+		refs, err := resources.ParsePackRefs(preset.IDs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := catalog.PreviewPack(ctx, refs, "", "writer.compose"); err != nil {
+			t.Fatalf("%s: %v", preset.Name, err)
+		}
+	}
+	makeBook := func(id string, selection []model.ProjectPackRef) projectdoc.Snapshot {
+		t.Helper()
+		book, err := app.Projects.CreateProject(ctx, projectdoc.CreateProjectCommand{
+			ProjectID: id, ChangeID: "create-" + id, UserID: "author", CreatedAt: now, Reason: "创建",
+			Draft: projectdoc.ProjectDraft{Intent: model.Intent{Premise: "悬疑短剧"}, Packs: selection},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return book
+	}
+	if book := makeBook("empty", []model.ProjectPackRef{}); book.Assets != nil {
+		t.Fatalf("unexpected defaults: %+v", book.Assets)
+	}
+	copyPack, err := catalog.InitPack(ctx, filepath.Join(t.TempDir(), "copy"), "mine", "个人短剧", "official-drama")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.InstallPackDirectory(ctx, copyPack.Root, "copy", "author", "安装", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.ReadPack(ctx, resources.PackRef{ID: "mine", Revision: 2}); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("unknown revision: %v", err)
+	}
+	book := makeBook("custom", []model.ProjectPackRef{{ID: "mine"}, {ID: "official-mystery"}})
+	if book.Revision != 1 || book.Assets == nil || len(book.Assets.Packs) != 2 || book.Assets.Packs[0].ID != "mine" {
+		t.Fatalf("initial binding: %+v", book.Assets)
+	}
+	if err := catalog.UninstallPack(ctx, "mine", "author", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.ReadPack(ctx, resources.PackRef{ID: "mine"}); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("still installed: %v", err)
+	}
+	if _, err := catalog.ReadPack(ctx, book.Assets.Packs[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalog.PurgePack(ctx, "mine"); !errors.Is(err, model.ErrStateConflict) {
+		t.Fatalf("lost history: %v", err)
+	}
+}
+
 // 新书默认启用官方包（D65）：写手提示词带写作标准，不带其他 Worker 的 Slot 文本。
 func TestNewBookCompilesOfficialPackIntoWorkerPrompt(t *testing.T) {
 	ctx := context.Background()
@@ -128,7 +187,7 @@ func TestNewBookCompilesOfficialPackIntoWorkerPrompt(t *testing.T) {
 		t.Fatalf("writer prompt does not carry exactly the writer slots:\n%s", text)
 	}
 	if !slices.ContainsFunc(sources, func(source prompt.Source) bool {
-		return source.Layer == "pack_defaults" && source.ID == "official@9"
+		return source.Layer == "pack_defaults" && source.ID == "official@15"
 	}) {
 		t.Fatalf("sources = %#v", sources)
 	}
@@ -351,6 +410,13 @@ func TestProjectAssetsAndOverlayAutoAssembleIntoOperations(t *testing.T) {
 	pinnedPrompt, _, err := service.Prompts.Prompt(ctx, pinned.Snapshot.ConfigDigest)
 	if err != nil || !strings.Contains(pinnedPrompt, "多用短句") || strings.Contains(pinnedPrompt, "潜台词表达情绪的新版") {
 		t.Fatalf("pinned prompt drifted: %q, %v", pinnedPrompt, err)
+	}
+	cleared, err := service.Resources.SetProjectAssets(ctx, resources.SetProjectAssetsCommand{
+		ProjectID: "book-assets", ChangeID: "clear-packs", UserID: "user-1", KeepCreatorProfiles: true,
+		Reason: "只清空创作包", CreatedAt: now.Add(8 * time.Minute),
+	})
+	if err != nil || len(cleared.Assets.Packs) != 0 || len(cleared.Assets.CreatorProfiles) != 1 || cleared.Assets.CreatorProfiles[0].Revision != 1 {
+		t.Fatalf("clear packs did not preserve profile: %+v %v", cleared, err)
 	}
 	if strings.Contains(pinnedPrompt, "多用留白和潜台词") {
 		t.Fatalf("pinned pack reference floated to the upgraded version: %q", pinnedPrompt)
@@ -865,4 +931,60 @@ func ensureTestRun(
 
 func testTime() time.Time {
 	return time.Date(2026, 8, 18, 12, 0, 0, 0, time.UTC)
+}
+
+func TestPackStackPreviewAndBoundOperation(t *testing.T) {
+	ctx, now := t.Context(), testTime()
+	db := openTestStore(t)
+	app := newTestApp(db)
+	if _, err := app.Projects.CreateProject(ctx, projectdoc.CreateProjectCommand{
+		ProjectID: "show", ChangeID: "new-show", UserID: "author", Draft: testProjectDraft(), Reason: "新剧", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	refs := []resources.PackRef{{ID: "official"}}
+	for _, id := range []string{"short-drama", "clue-craft"} {
+		dir := filepath.Join("..", "..", "examples", "packs", id)
+		if _, err := app.Resources.InstallPackDirectory(ctx, dir, id, "author", "安装", now); err != nil {
+			t.Fatal(err)
+		}
+		refs = append(refs, resources.PackRef{ID: id})
+	}
+	preview := func(worker string) string {
+		p, err := app.Resources.PreviewPack(ctx, refs, "", worker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := json.Marshal(p.Blocks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	writer, editor, chief := preview("writer.compose"), preview("editor.review"), preview("chief")
+	if strings.Contains(writer, "official@") || !strings.Contains(writer, "scene.md") || strings.Contains(writer, "notes.md") || strings.Contains(writer, "review_focus") ||
+		!strings.Contains(editor, "notes.md") || !strings.Contains(editor, "review_focus") || strings.Contains(chief, "scene.md") || strings.Contains(chief, "notes.md") {
+		t.Fatal("pack slot replacement, data scope or review focus mismatch")
+	}
+	if _, err := app.Resources.SetProjectAssets(ctx, resources.SetProjectAssetsCommand{
+		ProjectID: "show", ChangeID: "bind", UserID: "author", Packs: refs, Reason: "试写", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	op, err := app.Tasks.StartOperation(ctx, tasks.StartOperationCommand{
+		OperationID: "episode-1", ProjectID: "show", RunID: ensureTestRun(t, ctx, db, "show", now), Kind: model.OperationWriteChapter,
+		Input: json.RawMessage(`{"chapter_plan_id":"chapter-plan-1"}`), ApprovalPolicy: model.ApprovalManual, CreatedAt: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _, err := app.Prompts.Prompt(ctx, op.Snapshot.ConfigDigest)
+	if err != nil || !strings.Contains(text, "short-drama@1") || !strings.Contains(text, "单集剧本") || strings.Contains(text, "notes.md") || !strings.Contains(text, "scene.md") ||
+		strings.Index(text, "short-drama@1") >= strings.Index(text, "clue-craft@1") {
+		t.Fatalf("bound prompt did not preserve pack order and scope: %v", err)
+	}
+	slices.Reverse(refs)
+	if !strings.Contains(preview("writer.compose"), "official@") {
+		t.Fatal("replace must only affect preceding packs")
+	}
 }

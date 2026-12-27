@@ -24,15 +24,13 @@ func (v Intent) Validate() error {
 	return validateDistinctStrings("intent required", v.Required)
 }
 
-// Compass 是故事罗盘（D63）：AI 在蓝图里给出的终局、长线与篇幅，随滚动规划修订，只有
-// 规划任务能写。终局方向总由 AI 定；篇幅只在交给 AI 时才有（D70）：Final 是收官承诺
-// （全书章数，0 表示尚未收官），ScaleMax 是超过护栏的篇幅上限（D96）；用户固定篇幅时二者为 0。
+// Compass 是故事罗盘（D98）：故事要去哪里的方向，只有规划任务能写，随滚动规划修订。
+// 它只装方向，不装结构与数字：已承诺的结构在蓝图里，全书章数由蓝图推出。
 type Compass struct {
-	// ScaleMax 是 AI 申请、经用户认可的篇幅上限，只在故事需要超过护栏时才有（D96）；
-	// 篇幅不预计，0 表示上限就是护栏。
-	ScaleMax int    `json:"scale_max,omitempty"`
-	Ending   string `json:"ending"` // 终局方向
-	Final    int    `json:"final,omitempty"`
+	Ending string `json:"ending"` // 终局方向
+	// Roadmap 是已规划内容之后的走向，按先后排列：接下来的故事弧、后面的大阶段。它是打算，
+	// 不是结构；展开成蓝图的部分从这里去掉，其余按已发生的故事修订。
+	Roadmap []string `json:"roadmap,omitempty"`
 	// Threads 是长线（D91）：全书在追问、终局要回答的几个大问题，章节计划引用它们。
 	Threads []StoryThread `json:"threads,omitempty"`
 }
@@ -56,21 +54,12 @@ func (v Compass) Thread(id string) (StoryThread, bool) {
 	return StoryThread{}, false
 }
 
-// CompassAutonomyCeiling 是无人值守的篇幅护栏（D63/D96）：未收官的蓝图超过它，AI 须经用户裁决。
-const CompassAutonomyCeiling = 300
-
-// Limit 是 AI 不经用户就能规划到的章数（D96）：护栏，或用户已经认可的更高上限。提交边界与
-// 审批判定共用这一条规则。
-func (v Compass) Limit() int {
-	return max(CompassAutonomyCeiling, v.ScaleMax)
-}
-
 func (v Compass) Validate() error {
 	if strings.TrimSpace(v.Ending) == "" {
 		return fmt.Errorf("compass requires an ending: %w", ErrInvalid)
 	}
-	if v.ScaleMax < 0 || v.Final < 0 || v.Final > v.Limit() {
-		return fmt.Errorf("compass final %d must be within the length limit %d (a higher scale_max raises it, with the user's approval): %w", v.Final, v.Limit(), ErrInvalid)
+	if err := validateDistinctStrings("compass roadmap", v.Roadmap); err != nil {
+		return err
 	}
 	ids, names := make([]string, len(v.Threads)), make([]string, len(v.Threads))
 	for i, thread := range v.Threads {
@@ -105,13 +94,20 @@ type PlanNode struct {
 	// 局面的变化。章节计划必有，其余节点没有。
 	Turn string `json:"turn,omitempty"`
 	// Threads 是这一章推进的长线（罗盘里的 ID，D91），只有章节计划有。
-	Threads   []string      `json:"threads,omitempty"`
+	Threads []string `json:"threads,omitempty"`
+	// Finale 标记终章弧（D98）：故事在这一弧结束。有终章弧的蓝图就是全书，只有故事弧有。
+	Finale    bool          `json:"finale,omitempty"`
 	DependsOn []DocumentRef `json:"depends_on,omitempty"`
 }
 
 // ChapterPlansInOrder 是章节计划的唯一排序口径：按 Order、再按 ID；章号即下标 +1。
 func ChapterPlansInOrder(plan []PlanNode) []PlanNode {
 	return PlanNodesInOrder(plan, PlanChapter)
+}
+
+// Closed 报告蓝图已收官（D98）：有终章弧。收官的蓝图就是全书，全书章数即章节计划数。
+func Closed(plan []PlanNode) bool {
+	return slices.ContainsFunc(plan, func(node PlanNode) bool { return node.Finale })
 }
 
 // PlanNodesInOrder 按同一口径排列某一种计划节点：卷号、故事弧号与章号都是下标 +1（D66）。
@@ -183,6 +179,9 @@ func (v PlanNode) Validate() error {
 	}
 	if len(v.Threads) > 0 && v.Kind != PlanChapter {
 		return fmt.Errorf("only chapter plans advance threads, not %s %q: %w", v.Kind, v.ID, ErrInvalid)
+	}
+	if v.Finale && v.Kind != PlanArc {
+		return fmt.Errorf("only an arc can be the finale, not %s %q: %w", v.Kind, v.ID, ErrInvalid)
 	}
 	if err := validateDistinctStrings("plan node threads", v.Threads); err != nil {
 		return err
@@ -298,6 +297,10 @@ func (v CanonFact) EffectiveChapter() string {
 }
 
 func (v CanonFact) IsEvent() bool { return v.Kind == CanonEvent }
+
+func (v CanonFact) IsKnowledge() bool {
+	return v.IsEvent() && strings.HasPrefix(v.Predicate, "event.knowledge_")
+}
 
 // canonPrefixes 是事实种类与谓词受控前缀的唯一对照：种类由前缀推出（D66）。
 var canonPrefixes = map[CanonFactKind]string{

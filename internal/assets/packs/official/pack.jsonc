@@ -1,8 +1,10 @@
 {
 	// 官方内置包（D65）：随二进制发布，新书默认启用。只写创作方法，协议与工具形状归代码。
 	"id": "official",
-	"version": "9",
+	"version": "15",
 	"name": "官方基线",
+	"category": "基础",
+	"description": "通用小说创作，覆盖主编、规划、写作、改稿与审阅。",
 	"prompts": {
 		"architect.story_design": "prompts/architect-story-design.md",
 		"architect.arc_expand": "prompts/architect-arc-expand.md",

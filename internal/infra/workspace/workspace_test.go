@@ -71,6 +71,9 @@ func TestReplaceChapterBlockUsesStableID(t *testing.T) {
 	if artifact.Version != 3 {
 		t.Fatalf("workspace version = %d, want 3", artifact.Version)
 	}
+	if _, err := workspace.EditChapterBlock(ctx, operation.ID, "p-1", "", "新段落", claimed.Attempt, now.Add(4*time.Second)); !errors.Is(err, model.ErrInvalid) {
+		t.Fatalf("unchanged draft: %v", err)
+	}
 	// 按段落改是在原稿上改：照的作品版本不变。
 	var updated Draft
 	if err := json.Unmarshal(artifact.Content, &updated); err != nil {
@@ -88,5 +91,20 @@ func TestReplaceChapterBlockUsesStableID(t *testing.T) {
 		ctx, operation.ID, "missing", "内容", claimed.Attempt, now.Add(6*time.Second),
 	); !errors.Is(err, ErrBlockNotFound) {
 		t.Fatalf("missing block error = %v, want ErrBlockNotFound", err)
+	}
+	if _, err := workspace.EditChapterBlock(ctx, operation.ID, "p-1", "段落", "", claimed.Attempt, now.Add(7*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.EditChapterBlock(ctx, operation.ID, "p-1", "段落", "错误", claimed.Attempt, now.Add(8*time.Second)); !errors.Is(err, model.ErrInvalid) {
+		t.Fatalf("stale excerpt accepted: %v", err)
+	}
+	if draft, err := workspace.Chapter(ctx, operation.ID); err != nil || draft.Chapter.Blocks[0].Text != "新" {
+		t.Fatalf("excerpt edit: %+v, %v", draft, err)
+	}
+	if _, err := workspace.EditChapterBlock(ctx, operation.ID, "p-1", "", "", claimed.Attempt, now.Add(9*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if draft, err := workspace.Chapter(ctx, operation.ID); err != nil || len(draft.Chapter.Blocks) != 1 || draft.Chapter.Blocks[0].ID != "p-2" {
+		t.Fatalf("delete paragraph: %+v, %v", draft, err)
 	}
 }

@@ -76,6 +76,7 @@ type model struct {
 	wizard wizardState
 	home   homeState
 	bench  workbenchState
+	packs  *packPanel
 	// gen 是工作台代际号：每次打开作品递增，异步消息携带发出时的代际，
 	// 消费前不匹配即丢弃，保证结果不会串到另一部作品（Codex 复审 #1）。
 	gen    int
@@ -142,6 +143,18 @@ func (m model) Init() tea.Cmd {
 
 func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	switch message := message.(type) {
+	case packInputMsg:
+		p := m.packs
+		if p != nil {
+			target := p.input
+			if p.form != nil {
+				target = &p.form.fields[p.form.focus]
+			}
+			if message.target == target {
+				return m.packInput(message.msg)
+			}
+		}
+		return m, nil
 	case tea.WindowSizeMsg:
 		m.width, m.height = message.Width, message.Height
 		m.home.premise.SetWidth(premiseWidth(m.width))
@@ -175,6 +188,28 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.wizard.cancel()
 			}
 			return m, tea.Quit
+		}
+	}
+	if m.packs != nil {
+		switch message := message.(type) {
+		case bookScannedMsg:
+			return m.scannedBook(message)
+		case studyProgressMsg:
+			if f := m.packs.form; f != nil && f.progress == message.updates {
+				f.notice = message.message
+				return m, nextStudyProgress(message.updates)
+			}
+			return m, nil
+		case packGeneratedMsg:
+			return m.packGenerated(message)
+		case packPanelMsg:
+			return m.packsLoaded(message)
+		case tea.KeyPressMsg:
+			return m.packKey(message)
+		case tea.PasteMsg:
+			return m.packInput(message)
+		case tea.MouseMsg:
+			return m.packMouse(message)
 		}
 	}
 	switch m.page {
@@ -245,6 +280,9 @@ func (m model) View() tea.View {
 func (m model) screen() string {
 	if m.tooSmall() {
 		return m.viewTooSmall()
+	}
+	if m.packs != nil {
+		return m.packScreen()
 	}
 	switch m.page {
 	case pageWizard:

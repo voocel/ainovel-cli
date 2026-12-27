@@ -43,7 +43,8 @@ func rewriteChapter(project *projectdoc.Snapshot, chapterID string, revision mod
 }
 
 func recheckOf(revision model.Revision, chapters, reviewed []string, prior ...model.ReviewFinding) stepWant {
-	input := model.ReviewRangeInput{ChapterIDs: chapters, Reviewed: reviewed, PriorFindings: prior}
+	input := fixtureReview(chapters)
+	input.Reviewed, input.PriorFindings = reviewed, prior
 	return stepWant{kind: model.OperationReviewRange, id: reviewOperationID("run:book:1", revision, input), check: func(t *testing.T, work creation.WorkItem) {
 		got := work.Input.(model.ReviewRangeInput)
 		if !slices.Equal(got.ChapterIDs, chapters) || !slices.Equal(got.Reviewed, reviewed) || !slices.Equal(got.PriorFindings, prior) {
@@ -73,7 +74,7 @@ func TestRecheckFocusesOnChangedChapters(t *testing.T) {
 	evidence := Evidence{Prior: []StoredVerdict{prior}, Repairs: map[string]int{"chapter-ii": 1}}
 	want := recheckOf(3, firstWindow, []string{"chapter-i", "chapter-iii"}, blocking)
 	assertStep(t, project, testRun(5, 2), evidence, want)
-	if want.id == reviewOperationID("run:book:1", 3, model.ReviewRangeInput{ChapterIDs: firstWindow}) {
+	if want.id == reviewOperationID("run:book:1", 3, fixtureReview(firstWindow)) {
 		t.Fatal("recheck must not share the full review id")
 	}
 }

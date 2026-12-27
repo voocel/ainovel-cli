@@ -73,10 +73,10 @@ func TestRuntimeToolsRespectAuthoritySnapshotAndWorkspaceBoundary(t *testing.T) 
 		}
 	}
 
-	// 章的身份与工作稿键由宿主按任务确定：模型只写段落，回执只有键与版本。
+	// 章的身份由宿主按任务确定，回执带实际字数。
 	putChapter := testTool(t, runtime, operation, "writer.compose@1", prompt.ToolWorkspacePutChapter, nil)
 	receipt, err := putChapter(ctx, json.RawMessage(`{"chapter":{"blocks":[{"id":"p-1","text":"他抵达山门……"}]}}`))
-	if err != nil || string(receipt) != `{"key":"chapter","version":1}` {
+	if err != nil || string(receipt) != `{"key":"chapter","version":1,"words":7}` {
 		t.Fatalf("put chapter = %s, %v", receipt, err)
 	}
 	stored, err := authorityStore.GetWorkspaceArtifact(ctx, operation.ID, workspace.ChapterKey)
@@ -980,10 +980,26 @@ func TestRuntimeAnalyzesSemanticImpactInStoryLanguage(t *testing.T) {
 	}
 }
 
+func TestRevisionShowsReplacementRange(t *testing.T) {
+	task := &domainmodel.RewriteChapterInput{Directives: []domainmodel.Directive{{
+		Constraints: &domainmodel.DirectiveConstraints{TargetWords: 500},
+	}}}
+	chapter := domainmodel.ManuscriptChapter{Blocks: []domainmodel.ManuscriptBlock{
+		{ID: "body", Text: strings.Repeat("字", 426)}, {ID: "ending", Text: strings.Repeat("字", 120)},
+	}}
+	if p := progressOf(task, chapter); p.Words != 546 || p.ReplaceRange["ending"] != [2]int{24, 124} {
+		t.Fatalf("改稿剩余字数计算有误 %+v", p)
+	}
+	chapter.Blocks[0].Text = strings.Repeat("字", 551)
+	if p := progressOf(task, chapter); len(p.ReplaceRange) != 1 || p.ReplaceRange["body"] != [2]int{330, 430} {
+		t.Fatalf("只改结尾无法满足总字数 %+v", p)
+	}
+}
+
 func TestRuntimePlanSubmissionEnforcesLengthBound(t *testing.T) {
 	// §6.3 篇幅上界前移到工具边界（D67 章数由规划者决定，上界仍是硬边界）：越过固定
 	// 篇幅在 proposal_submit 当场被拒，模型在同一会话内纠正后重新提交，而不是收尾时
-	// 把整个 Operation 打死。
+	// 把整个 Operation 打死。写到固定章数的规划标出终章弧（D98）。
 	ctx := context.Background()
 	now := time.Date(2026, 8, 29, 14, 0, 0, 0, time.UTC)
 	authorityStore, err := store.Open(ctx, filepath.Join(t.TempDir(), "ainovel.db"))
@@ -1014,13 +1030,13 @@ func TestRuntimePlanSubmissionEnforcesLengthBound(t *testing.T) {
 	}
 	// 规划按序号编辑卷弧章（D66），ID 与顺序由宿主给。
 	structure := map[string]any{
-		"compass": map[string]any{"ending": "抵达"},
-		"threads": []map[string]any{{"name": "远方", "question": "他能否抵达远方"}},
-		"volumes": []map[string]any{{"volume": 1, "title": "第一卷", "summary": "开端"}},
-		"arcs":    []map[string]any{{"arc": 1, "volume": 1, "title": "第一幕", "summary": "启程"}},
+		"compass":     map[string]any{"ending": "抵达"},
+		"threads":     []map[string]any{{"name": "远方", "question": "他能否抵达远方"}},
+		"add_volumes": []map[string]any{{"volume": 1, "title": "第一卷", "summary": "开端"}},
+		"add_arcs":    []map[string]any{{"arc": 1, "volume": 1, "title": "第一幕", "summary": "启程", "finale": true}},
 	}
 	submission := func(reason string, chapters ...map[string]any) json.RawMessage {
-		args := map[string]any{"reason": reason, "chapters": chapters}
+		args := map[string]any{"reason": reason, "add_chapters": chapters}
 		maps.Copy(args, structure)
 		raw, _ := json.Marshal(args)
 		return raw
@@ -1132,15 +1148,28 @@ func TestWriterSubmissionRequiresRedeclaringChapterFacts(t *testing.T) {
 	if operation, err = authorityStore.ClaimOperationForExecutor(ctx, operation.ID, "worker-1", prompt.ExecutorIdentity, time.Minute, now); err != nil {
 		t.Fatalf("claim operation: %v", err)
 	}
-	chapter := domainmodel.ManuscriptChapter{
-		ID: "chapter-1", PlanNodeID: "plan-1", Number: 1, Author: domainmodel.AuthorAI,
-		Blocks: []domainmodel.ManuscriptBlock{{ID: "block-1", Text: "新正文"}},
-	}
-	if _, err := workspace.New(authorityStore).PutChapter(ctx, operation.ID,
-		workspace.Draft{Revision: operation.Snapshot.BaseRevision, Chapter: chapter}, operation.Attempt, now); err != nil {
-		t.Fatalf("put workspace chapter: %v", err)
-	}
 	runtime := NewRuntime(authorityStore)
+	task, err := domainmodel.DecodeTaskInput(operation.Kind, operation.Input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.prepareRevisionDraft(ctx, operation, task, nil); err != nil {
+		t.Fatal(err)
+	}
+	replace := testTool(t, runtime, operation, "writer.revise@1", prompt.ToolWorkspaceReplaceBlock, nil)
+	if _, err := replace(ctx, json.RawMessage(`{"block_id":"block-1","original":"旧正文","text":"新正文"}`)); err != nil {
+		t.Fatal(err)
+	}
+	artifacts, err := authorityStore.ListWorkspaceArtifacts(ctx, operation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.prepareRevisionDraft(ctx, operation, task, artifacts); err != nil {
+		t.Fatal(err)
+	}
+	if draft, err := runtime.workspace.Chapter(ctx, operation.ID); err != nil || draft.Chapter.Blocks[0].Text != "新正文" {
+		t.Fatalf("续跑覆盖了改稿 %v %v", draft, err)
+	}
 	var last domainmodel.Proposal
 	submitTool := testTool(t, runtime, operation, "writer.revise@1", prompt.ToolProposalSubmit, func(proposal domainmodel.Proposal) (domainmodel.Proposal, error) {
 		last = proposal
@@ -1156,7 +1185,7 @@ func TestWriterSubmissionRequiresRedeclaringChapterFacts(t *testing.T) {
 		_, err = submitTool(ctx, raw)
 		return err
 	}
-	fresh := []map[string]any{{"subject": "主角", "predicate": "event.left", "value": true}}
+	fresh := []map[string]any{{"action": "set", "subject": "主角", "predicate": "event.left", "value": true}}
 	// 漏掉重申报：错误用故事标签指出是哪条事实，模型不需要知道它的 ID。
 	err = submit(map[string]any{"facts": fresh})
 	if !errors.Is(err, domainmodel.ErrStructuralConflict) || !strings.Contains(err.Error(), "must redeclare canon 「主角」event.done（第 1 章）") ||
@@ -1167,11 +1196,12 @@ func TestWriterSubmissionRequiresRedeclaringChapterFacts(t *testing.T) {
 	if err := submit(map[string]any{"facts": foreign}); !errors.Is(err, domainmodel.ErrInvalid) || !strings.Contains(err.Error(), "第 9 章") {
 		t.Fatalf("foreign source err = %v", err)
 	}
-	done := []map[string]any{{"subject": "主角", "predicate": "event.done"}}
+	done := []map[string]any{{"action": "keep", "subject": "主角", "predicate": "event.done"}}
+	remove := map[string]any{"action": "remove", "subject": "主角", "predicate": "event.done"}
 	for name, fields := range map[string]map[string]any{
-		"confirm and add": {"facts": fresh, "confirm_facts": done},
-		"confirm only":    {"confirm_facts": done},
-		"remove and add":  {"facts": fresh, "remove_facts": done},
+		"confirm and add": {"facts": append(fresh, done...)},
+		"confirm only":    {"facts": done},
+		"remove and add":  {"facts": append(fresh, remove)},
 	} {
 		if err := submit(fields); err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -1194,7 +1224,7 @@ func TestWriterSubmissionRequiresRedeclaringChapterFacts(t *testing.T) {
 		last = proposal
 		return proposal, nil
 	})
-	raw, _ := json.Marshal(map[string]any{"reason": "确认", "confirm_facts": done})
+	raw, _ := json.Marshal(map[string]any{"reason": "确认", "facts": done})
 	if _, err := frozen(ctx, raw); err != nil {
 		t.Fatal(err)
 	}
@@ -1351,7 +1381,7 @@ func TestPublishActivityStreamsItemsAndToolDetail(t *testing.T) {
 	stream := newLiveStream(nil)
 	call := agentcore.ToolCall{ID: "call-p", Name: "proposal_submit", Args: json.RawMessage(`{"reason":"首次规划"}`)}
 	runtime.publishActivity(operation, delta(litellm.BlockStart{Index: 0, Block: litellm.ToolUseBlock{ID: call.ID, Name: call.Name}}), stream)
-	for _, piece := range []string{`{"reason":"首次规划","chapters":[{"chapter":1,"title":"无人`, `签收"},{"chap`, `ter":2,"title":"雨夜来客"}],"entities":[{"name":"陈渡","kind":"character"}]}`} {
+	for _, piece := range []string{`{"reason":"首次规划","add_chapters":[{"chapter":1,"title":"无人`, `签收"},{"chap`, `ter":2,"title":"雨夜来客"}],"entities":[{"name":"陈渡","kind":"character"}]}`} {
 		runtime.publishActivity(operation, delta(litellm.ToolUseDelta{Index: 0, Arguments: piece}), stream)
 	}
 	runtime.publishActivity(operation, agentcore.ToolStart{Call: call}, stream)

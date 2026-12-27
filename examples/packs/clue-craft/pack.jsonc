@@ -1,0 +1,16 @@
+{
+  "id": "clue-craft",
+  "name": "我的拆书笔记 · 线索与误读",
+  "version": "1",
+  "rules": ["method.md"],
+  "references": ["notes.md"],
+  "scopes": {
+    "notes.md": ["architect.story_design", "editor.story_review"]
+  },
+  "context": {
+    "prioritize": ["event.clue", "character_knowledge", "foreshadowing"]
+  },
+  "review": {
+    "focus": ["揭晓之前，读者在哪里看过关键线索？", "换一个知情人，原来的误判还成立吗？"]
+  }
+}

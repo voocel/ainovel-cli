@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/voocel/ainovel-cli/internal/domain/model"
+	"github.com/voocel/ainovel-cli/internal/domain/narrative"
 	"github.com/voocel/ainovel-cli/internal/infra/store"
 )
 
@@ -19,6 +20,26 @@ func ReviewEvidence(s *store.Store) func(context.Context, model.Operation, json.
 			return model.EvidenceBasis{}, fmt.Errorf("decode review verdict: %w", err)
 		}
 		if err := model.ValidateReviewVerdictForOperation(operation, verdict); err != nil {
+			return model.EvidenceBasis{}, err
+		}
+		input, err := model.TaskInputAs[model.ReviewRangeInput](operation)
+		if err != nil {
+			return model.EvidenceBasis{}, err
+		}
+		// 外部执行器也须对照任务冻结时的正文，不能只相信工具端的校验。
+		var content narrative.Content
+		for _, id := range input.ChapterIDs {
+			doc, err := s.GetDocument(ctx, operation.Target, manuscriptRef(id), operation.Snapshot.BaseRevision)
+			if err != nil {
+				return model.EvidenceBasis{}, err
+			}
+			var chapter model.ManuscriptChapter
+			if err := json.Unmarshal(doc.Content, &chapter); err != nil {
+				return model.EvidenceBasis{}, fmt.Errorf("decode reviewed chapter %q: %w", id, err)
+			}
+			content.Manuscript = append(content.Manuscript, chapter)
+		}
+		if err := narrative.New(content).VerifyQuotes(input, verdict.Checks); err != nil {
 			return model.EvidenceBasis{}, err
 		}
 		artifact, err := s.GetWorkspaceArtifact(ctx, operation.ID, verdict.ReviewKey)

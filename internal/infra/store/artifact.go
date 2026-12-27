@@ -68,7 +68,7 @@ func (w *ArtifactWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// Publish 原子发布暂存内容：fsync 文件 → 改名到内容地址 → fsync 目录；同摘要
+// Publish 原子发布暂存内容：同步文件后按平台持久化改名，再登记发布记录。同摘要
 // 对象已存在时丢弃暂存副本，同样登记 pin，避免重用旧孤儿对象时被 GC 删除。
 func (w *ArtifactWriter) Publish() (string, int64, error) {
 	if w.file == nil {
@@ -97,24 +97,18 @@ func (w *ArtifactWriter) Publish() (string, int64, error) {
 		os.Remove(staging)
 		return "", 0, fmt.Errorf("create artifact object directory: %w", err)
 	}
-	if _, err := os.Stat(target); err == nil {
+	_, statErr := os.Stat(target)
+	if statErr == nil {
 		if err := os.Remove(staging); err != nil {
 			return "", 0, fmt.Errorf("remove duplicate staging artifact: %w", err)
 		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	} else if !errors.Is(statErr, fs.ErrNotExist) {
 		os.Remove(staging)
-		return "", 0, fmt.Errorf("stat artifact object: %w", err)
-	} else {
-		if err := os.Rename(staging, target); err != nil {
-			os.Remove(staging)
-			return "", 0, fmt.Errorf("publish artifact: %w", err)
-		}
+		return "", 0, fmt.Errorf("stat artifact object: %w", statErr)
 	}
-	// 新建分片目录的父目录也需同步，否则掉电后可能仅留下引用元数据。
-	for _, dir := range []string{filepath.Dir(target), filepath.Join(w.root, "objects"), w.root, filepath.Dir(w.root)} {
-		if err := syncDir(dir); err != nil {
-			return "", 0, err
-		}
+	if err := publishObject(staging, target, w.root, statErr == nil); err != nil {
+		os.Remove(staging)
+		return "", 0, fmt.Errorf("publish artifact: %w", err)
 	}
 	if _, err := tx.Exec(`INSERT INTO artifact_publications (operation_id, attempt, content_digest, created_at_unix_ms)
 		VALUES (?, ?, ?, ?) ON CONFLICT (operation_id, attempt, content_digest)
@@ -144,18 +138,6 @@ func objectPath(root, digest string) string {
 // 任务 ID 是不透明标识，不把斜杠、长度等文件系统限制加到领域 ID 上。
 func artifactStagingDir(root, operationID string) string {
 	return filepath.Join(root, "staging", model.Digest([]byte(operationID)))
-}
-
-func syncDir(path string) error {
-	dir, err := os.Open(path)
-	if err != nil {
-		return fmt.Errorf("open artifact directory: %w", err)
-	}
-	defer dir.Close()
-	if err := dir.Sync(); err != nil {
-		return fmt.Errorf("sync artifact directory: %w", err)
-	}
-	return nil
 }
 
 // ReadArtifact 读取已发布对象的内容。

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,7 +29,7 @@ type QuickWriteCommand struct {
 	Premise   string
 	// Chapters 是篇幅：正数固定全书章数，0 交给 AI（D63），KeepChapters 沿用上一轮。
 	Chapters int
-	// Extend 是续写：篇幅交给 AI 并撤回已有的收官承诺，由 AI 决定再写多少。它是显式意图，
+	// Extend 是续写：篇幅交给 AI 并撤回已有的收官，由 AI 决定再写多少。它是显式意图，
 	// 重复执行普通续跑不会隐式续写。
 	Extend bool
 	// Approval 请求更新 Project 的有效审批策略；Run 创建时只保留不可变预设摘要。
@@ -110,6 +111,13 @@ func (s *Application) quickRun(ctx context.Context, command QuickWriteCommand) (
 		command.Chapters = chapters
 	}
 
+	if len(command.Packs) > 0 {
+		pinned, err := s.projects.PinPacks(ctx, command.Packs, command.UserID, command.CreatedAt)
+		if err != nil {
+			return command, model.CreationRun{}, err
+		}
+		command.Packs = pinned
+	}
 	project, err := s.ensureQuickProject(ctx, command)
 	if err != nil {
 		return command, model.CreationRun{}, err
@@ -212,15 +220,16 @@ func (s *Application) ensureQuickProject(ctx context.Context, command QuickWrite
 	target := model.AuthorityTarget{Kind: model.AuthorityProject, ID: command.ProjectID}
 	_, err := s.store.CurrentRevision(ctx, target)
 	if errors.Is(err, model.ErrNotFound) {
+		draft, err := InitialDraft(model.Intent{Premise: command.Premise}, command.Packs, command.Approval)
+		if err != nil {
+			return projectdoc.Snapshot{}, err
+		}
 		return s.projects.CreateProject(ctx, projectdoc.CreateProjectCommand{
 			ProjectID: command.ProjectID,
 			ChangeID:  quickID(command.ProjectID, "create"),
 			UserID:    command.UserID,
 			Reason:    "一句话创建作品",
-			Draft: projectdoc.ProjectDraft{
-				Intent:   model.Intent{Premise: command.Premise},
-				Approval: command.Approval,
-			},
+			Draft:     draft,
 			CreatedAt: command.CreatedAt,
 		})
 	}
@@ -248,32 +257,31 @@ func (s *Application) ensureQuickProject(ctx context.Context, command QuickWrite
 			return projectdoc.Snapshot{}, err
 		}
 	}
-	return s.reconcileCompass(ctx, command, project)
+	return s.reopen(ctx, command, project)
 }
 
-// reconcileCompass 让罗盘跟随用户的篇幅意图（D63），罗盘进每个任务的上下文，篇幅只能
-// 有一个口径：固定篇幅时撤下篇幅上限与收官，罗盘只留终局（D70）；续写时撤回收官承诺，
-// 篇幅上限不动——上限以内直接续写，超过时由 AI 申请、用户确认（D96）。
-// 罗盘不在任何证据基线里，这些用户变更不作废审阅。
-func (s *Application) reconcileCompass(ctx context.Context, command QuickWriteCommand, project projectdoc.Snapshot) (projectdoc.Snapshot, error) {
-	if project.Compass == nil {
-		return project, nil
-	}
-	compass, action, reason := *project.Compass, "", ""
+// reopen 让收官跟随用户的篇幅意图（D98）：续写，或固定的篇幅比已收官的蓝图更长，就撤下终章
+// 标记，蓝图回到滚动规划。比蓝图短的固定篇幅由推导器停下等用户裁剪。审阅只钉住章节计划，
+// 终章标记在故事弧上，撤下它不作废审阅。
+func (s *Application) reopen(ctx context.Context, command QuickWriteCommand, project projectdoc.Snapshot) (projectdoc.Snapshot, error) {
+	finale := slices.IndexFunc(project.Plan, func(node model.PlanNode) bool { return node.Finale })
+	planned := len(model.ChapterPlansInOrder(project.Plan))
+	var action, reason string
 	switch {
-	// 固定篇幅后篇幅只有用户的一个口径（D70）：罗盘撤下篇幅上限与收官，只留终局。
-	case command.Chapters > 0 && (compass.ScaleMax != 0 || compass.Final != 0):
-		compass.Final, compass.ScaleMax = 0, 0
-		action, reason = "length:"+strconv.Itoa(command.Chapters), fmt.Sprintf("篇幅固定为 %d 章，罗盘只保留终局方向", command.Chapters)
-	case command.Extend && compass.Final > 0:
-		compass.Final = 0
-		action, reason = "extend", fmt.Sprintf("撤回第 %d 章的收官承诺，由 AI 决定续写多少", project.Compass.Final)
+	case finale < 0:
+		return project, nil
+	case command.Extend:
+		action, reason = "extend", fmt.Sprintf("撤回第 %d 章的收官，由 AI 决定续写多少", planned)
+	case command.Chapters > planned:
+		action, reason = "length:"+strconv.Itoa(command.Chapters), fmt.Sprintf("篇幅固定为 %d 章，撤回第 %d 章的收官", command.Chapters, planned)
 	default:
 		return project, nil
 	}
-	content, err := json.Marshal(compass)
+	arc := project.Plan[finale]
+	arc.Finale = false
+	content, err := json.Marshal(arc)
 	if err != nil {
-		return projectdoc.Snapshot{}, fmt.Errorf("encode compass: %w", err)
+		return projectdoc.Snapshot{}, fmt.Errorf("encode finale arc: %w", err)
 	}
 	committed, err := s.changes.CommitUser(ctx, model.Proposal{
 		ID:     fmt.Sprintf("%s@r%d", quickID(command.ProjectID, action), project.Revision),
@@ -281,7 +289,7 @@ func (s *Application) reconcileCompass(ctx context.Context, command QuickWriteCo
 		Author: model.Author{Kind: model.AuthorUser, ID: command.UserID},
 		Reason: reason,
 		Patches: []model.Patch{{
-			Document:  model.DocumentRef{Kind: model.DocumentCompass, ID: model.SingletonDocumentID},
+			Document:  model.DocumentRef{Kind: model.DocumentPlan, ID: arc.ID},
 			Operation: model.PatchPut, Content: content,
 		}},
 		ApprovalState: model.ApprovalPending, CreatedAt: command.CreatedAt,

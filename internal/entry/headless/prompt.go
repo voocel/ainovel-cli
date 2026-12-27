@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/voocel/ainovel-cli/internal/app/profile"
+	"github.com/voocel/ainovel-cli/internal/app/resource"
 	"github.com/voocel/ainovel-cli/internal/bootstrap"
 	"github.com/voocel/ainovel-cli/internal/domain/model"
 )
@@ -22,7 +23,7 @@ func runPrompt(ctx context.Context, api *bootstrap.App, args []string, stdout, s
 		kind := flags.String("kind", "", "Operation kind，用于构建对应故事上下文")
 		inputPath := flags.String("input", "", "任务输入 JSON 文件")
 		var packIDs, profileRefs stringValues
-		flags.Var(&packIDs, "pack", "启用 Pack ID；可重复，编译时冻结最新 Revision")
+		flags.Var(&packIDs, "pack", "按顺序启用 Pack id 或 id@revision，可重复")
 		flags.Var(&profileRefs, "creator-profile", "启用 id@scope Creator Profile；可重复")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
@@ -34,13 +35,17 @@ func runPrompt(ctx context.Context, api *bootstrap.App, args []string, stdout, s
 		if err != nil {
 			return fmt.Errorf("read prompt task input: %w", err)
 		}
+		packs, err := resource.ParsePackRefs(packIDs)
+		if err != nil {
+			return err
+		}
 		profiles, err := parseCreatorProfileRefs(profileRefs)
 		if err != nil {
 			return err
 		}
 		result, err := api.Prompts.ReloadPrompt(ctx, profile.ReloadPromptCommand{
 			ProjectID: *projectID, Kind: model.OperationKind(*kind), Input: input,
-			Packs: packRefs(packIDs), CreatorProfiles: profiles, CreatedAt: time.Now().UTC(),
+			Packs: packs, CreatorProfiles: profiles, CreatedAt: time.Now().UTC(),
 		})
 		return writeResult(stdout, result, err)
 	}

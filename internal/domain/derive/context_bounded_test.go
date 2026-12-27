@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/voocel/ainovel-cli/internal/domain/model"
+	"github.com/voocel/ainovel-cli/internal/domain/narrative"
 )
 
 // longBook 构造规划 planned 章、写到 written 章的作品：每 10 章一弧；每章一段正文与两条
@@ -86,7 +87,65 @@ func keySet(context selection) map[string]bool {
 	return keys
 }
 
-// §6.5 固定段：目标、上一章正文、近 5 章计划与事件、后 3 章计划；更早的历史只计入 omitted。
+// 共享层不随任务目标变化。即使大量近期状态占满剩余预算，也能召回跨卷的共同往事。
+func TestRecallOldEventByTargetAlias(t *testing.T) {
+	content := longBook(300, 299)
+	content.Entities[1].Aliases = []string{"白鹭"}
+	content.Plan[len(content.Plan)-1].Turn = "主角与白鹭重逢"
+	content.Canon[0].Value = json.RawMessage(`"主角曾在渡口救下配角001"`)
+	epoch := &Epoch{Base: content}
+	view, err := defaultPolicy.BuildModelView(content, epoch, model.OperationWriteChapter, writeTask(300))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := func(f narrative.FactView) bool { return f.Chapter == 1 && f.Predicate == "event.travel" }
+	if !slices.ContainsFunc(view.Context.Facts, old) || slices.ContainsFunc(view.Book.Facts, old) {
+		t.Fatal("旧事应只在目标章召回")
+	}
+	if len(view.Context.Chapters) != 1 || view.Context.Chapters[0].Chapter != 299 {
+		t.Fatal("召回事件不应带入旧正文")
+	}
+	content.Plan[len(content.Plan)-1].Turn = "主角独自渡河"
+	selection, err := selectContext(content, model.OperationWriteChapter, writeTask(300))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keySet(selection)["canon:event-a-ch-001"] || selection.Budget.Used > selection.Budget.Limit {
+		t.Fatal("改稿后不应仅凭主角重复登场召回旧事或超出预算")
+	}
+}
+
+func TestPackContextChangesSelectionAndCacheKey(t *testing.T) {
+	book := contextFixture()
+	for _, key := range []string{"a", "z"} {
+		book.Canon = append(book.Canon, model.CanonFact{ID: key, Kind: model.CanonState, SubjectID: "hero", Predicate: "state." + key, Value: json.RawMessage(`"` + strings.Repeat("字", 2000) + `"`)})
+	}
+	task := json.RawMessage(`{"chapter_plan_id":"chapter-plan-3"}`)
+	full, err := selectContext(book, model.OperationWriteChapter, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lastKey string
+	for _, key := range []string{"a", "z"} {
+		policy := WithContext(model.PackContext{Prioritize: []string{"state." + key}})
+		policy.Budget = full.Budget.Used - 1800
+		cacheKey, err := policy.ViewKey(model.OperationWriteChapter, task)
+		if err != nil || cacheKey == lastKey {
+			t.Fatalf("view key %q: %v", cacheKey, err)
+		}
+		lastKey = cacheKey
+		selected, err := buildStoryContext(book, model.OperationWriteChapter, task, policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := keySet(selected)
+		if !keys["canon:"+key] || keys["canon:a"] == keys["canon:z"] || !keys["canon:hero-bottom-line"] {
+			t.Fatalf("priority %s: %v", key, keys)
+		}
+	}
+}
+
+// §6.5 固定段：目标、上一章正文、近 5 章计划与事件、后 3 章计划。
 func TestWriteContextKeepsWindowAndOmitsHistory(t *testing.T) {
 	context, err := selectContext(longBook(60, 49), model.OperationWriteChapter, writeTask(50))
 	if err != nil {

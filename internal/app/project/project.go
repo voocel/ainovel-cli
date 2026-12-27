@@ -14,27 +14,29 @@ import (
 	"github.com/voocel/ainovel-cli/internal/infra/store"
 )
 
-// OfficialPack 提供新书默认启用的官方内置包（D65），实现方保证返回的版本与内置内容一致。
-type OfficialPack interface {
-	Ensure(ctx context.Context, userID string, at time.Time) (model.ProjectPackRef, error)
+type PackResolver interface {
+	DefaultPacks() []model.ProjectPackRef
+	PinPacks(context.Context, []model.ProjectPackRef, string, time.Time) ([]model.ProjectPackRef, error)
 }
 
 type Repository struct {
-	store    *store.Store
-	changes  *change.Engine
-	official OfficialPack
+	store   *store.Store
+	changes *change.Engine
+	packs   PackResolver
 }
 
-func New(s *store.Store, changes *change.Engine, official OfficialPack) *Repository {
-	return &Repository{store: s, changes: changes, official: official}
+func New(s *store.Store, changes *change.Engine, packs PackResolver) *Repository {
+	return &Repository{store: s, changes: changes, packs: packs}
 }
 
 type ProjectDraft struct {
-	Intent    model.Intent          `json:"intent"`
-	Plan      []model.PlanNode      `json:"plan"`
-	Entities  []model.Entity        `json:"entities,omitempty"`
-	Canon     []model.CanonFact     `json:"canon"`
-	Ownership []model.OwnershipRule `json:"ownership"`
+	Packs      []model.ProjectPackRef `json:"packs"` // 省略使用默认包，空数组表示不启用任何包。
+	Intent     model.Intent           `json:"intent"`
+	Plan       []model.PlanNode       `json:"plan"`
+	Entities   []model.Entity         `json:"entities,omitempty"`
+	Canon      []model.CanonFact      `json:"canon"`
+	Ownership  []model.OwnershipRule  `json:"ownership"`
+	Directives []model.Directive      `json:"directives,omitempty"`
 	// Approval 是初始化事务写入权威的审批策略（§6.3）；留空即 auto，建书总会写入。
 	Approval model.ApprovalPolicy `json:"approval,omitempty"`
 }
@@ -95,14 +97,22 @@ func (s *Repository) DeleteProject(ctx context.Context, projectID string) error 
 	return s.store.DeleteProject(ctx, projectID)
 }
 
+// PinPacks 冻结单次创作明确选择的版本，整轮沿用。
+func (s *Repository) PinPacks(ctx context.Context, refs []model.ProjectPackRef, user string, at time.Time) ([]model.ProjectPackRef, error) {
+	return s.packs.PinPacks(ctx, refs, user, at)
+}
+
 func (s *Repository) CreateProject(ctx context.Context, command CreateProjectCommand) (Snapshot, error) {
 	target := model.AuthorityTarget{Kind: model.AuthorityProject, ID: command.ProjectID}
-	// 新书默认启用官方内置包并固定当前版本（D65），与作品在同一次提交中创建。
-	official, err := s.official.Ensure(ctx, command.UserID, command.CreatedAt)
-	if err != nil {
-		return Snapshot{}, fmt.Errorf("enable official pack: %w", err)
+	selection := command.Draft.Packs
+	if selection == nil {
+		selection = s.packs.DefaultPacks()
 	}
-	patches, err := projectDraftPatches(command.Draft, model.ProjectAssetRefs{Packs: []model.ProjectPackRef{official}})
+	packs, err := s.packs.PinPacks(ctx, selection, command.UserID, command.CreatedAt)
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("pin project packs: %w", err)
+	}
+	patches, err := projectDraftPatches(command.Draft, packs)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -215,16 +225,17 @@ func (s *Repository) DerivedDocuments(
 
 // projectDraftPatches 是建书的补丁：与导入同一份投影→文档映射，按文档键排序。审批策略
 // 总会写入，作品快照因此总有确定的策略。
-func projectDraftPatches(draft ProjectDraft, assets model.ProjectAssetRefs) ([]model.Patch, error) {
-	if err := assets.Validate(); err != nil {
-		return nil, err
+func projectDraftPatches(draft ProjectDraft, packs []model.ProjectPackRef) ([]model.Patch, error) {
+	var assets *model.ProjectAssetRefs
+	if len(packs) > 0 {
+		assets = &model.ProjectAssetRefs{Packs: packs}
 	}
 	if draft.Approval == "" {
 		draft.Approval = model.ApprovalAuto
 	}
 	documents, err := projectionDocuments(ProjectProjection{
 		Intent: draft.Intent, Plan: draft.Plan, Entities: draft.Entities, Canon: draft.Canon,
-		Ownership: draft.Ownership, Approval: draft.Approval, Assets: &assets,
+		Ownership: draft.Ownership, Directives: draft.Directives, Approval: draft.Approval, Assets: assets,
 	})
 	if err != nil {
 		return nil, err

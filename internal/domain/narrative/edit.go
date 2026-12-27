@@ -12,10 +12,8 @@ import (
 // Edit 是主编提出的修改（D77）：Worker 提交的同一份故事语言（不含正文、罗盘的终局与篇幅、
 // 事实确认），加上作品方向、锁定与审批三段。长线可以改（D91）：用户点名要追的问题。
 type Edit struct {
-	Threads  []ThreadEdit         `json:"threads,omitempty"`
-	Volumes  []VolumeEdit         `json:"volumes,omitempty"`
-	Arcs     []ArcEdit            `json:"arcs,omitempty"`
-	Chapters []ChapterEdit        `json:"chapters,omitempty"`
+	Threads []ThreadEdit `json:"threads,omitempty"`
+	PlanEdits
 	Entities []EntityEdit         `json:"entities,omitempty"`
 	Facts    []FactEdit           `json:"facts,omitempty"`
 	Remove   []FactRef            `json:"remove_facts,omitempty"`
@@ -55,7 +53,12 @@ type Settings struct {
 func (s *Story) ResolveEdit(edit Edit, current Settings) ([]model.Patch, *model.Intent, error) {
 	r := s.resolver(true)
 	submission := Submission{
-		Threads: edit.Threads, Volumes: edit.Volumes, Arcs: edit.Arcs, Chapters: edit.Chapters, Entities: edit.Entities, Facts: edit.Facts, Remove: edit.Remove,
+		Threads: edit.Threads, PlanEdits: edit.PlanEdits, Entities: edit.Entities, Facts: slices.Clip(edit.Facts),
+	}
+	for _, ref := range edit.Remove {
+		submission.Facts = append(submission.Facts, FactEdit{
+			Action: "remove", Subject: ref.Subject, Predicate: ref.Predicate, Chapter: ref.Chapter,
+		})
 	}
 	if err := r.submission(nil, submission, nil); err != nil {
 		return nil, nil, err

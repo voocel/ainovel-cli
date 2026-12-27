@@ -67,11 +67,12 @@ func TestWindowReviewEvidencePinsManuscriptsNotCanon(t *testing.T) {
 		t.Fatal(err)
 	}
 	input, _ := json.Marshal(model.ReviewRangeInput{ChapterIDs: firstWindow, Basis: firstBasis})
-	view, err := derive.BuildModelView(derive.ProjectContent{ID: project.ID, Revision: project.Revision, Plan: project.Plan, Entities: project.Entities, Canon: project.Canon, Manuscript: project.Manuscript}, model.OperationReviewRange, input)
+	content := derive.ProjectContent{ID: project.ID, Revision: project.Revision, Plan: project.Plan, Entities: project.Entities, Canon: project.Canon, Manuscript: project.Manuscript}
+	view, err := derive.WithContext(model.PackContext{}).BuildModelView(content, &derive.Epoch{Base: content}, model.OperationReviewRange, input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.ContainsFunc(view.Context.Facts, func(fact narrative.FactView) bool {
+	if !slices.ContainsFunc(append(slices.Clone(view.Book.Facts), view.Context.Facts...), func(fact narrative.FactView) bool {
 		return fact.Chapter == 1 && fact.Predicate == "event.chapter_outcome"
 	}) {
 		t.Fatalf("review context must still show the window's own facts: %+v", view.Context.Facts)

@@ -20,8 +20,11 @@ const (
 // fixedOfficial 给新书一个固定的官方包引用；本包只写引用，不加载包本体。
 type fixedOfficial struct{}
 
-func (fixedOfficial) Ensure(context.Context, string, time.Time) (model.ProjectPackRef, error) {
-	return model.ProjectPackRef{ID: "official", Revision: 1}, nil
+func (fixedOfficial) DefaultPacks() []model.ProjectPackRef {
+	return []model.ProjectPackRef{{ID: "official", Revision: 1}}
+}
+func (fixedOfficial) PinPacks(_ context.Context, refs []model.ProjectPackRef, _ string, _ time.Time) ([]model.ProjectPackRef, error) {
+	return refs, nil
 }
 
 type projectionFixture struct {
@@ -49,6 +52,7 @@ func newProjectionFixture(t *testing.T) *projectionFixture {
 				{ID: "v1", Kind: model.PlanVolume, Title: "第一卷", Summary: "起"},
 				{ID: "a1", ParentID: "v1", Kind: model.PlanArc, Title: "第一弧", Summary: "承"},
 				{ID: "c1", ParentID: "a1", Kind: model.PlanChapter, Turn: "转折", Title: "第一章", Summary: "入门"},
+				{ID: "c2", ParentID: "a1", Kind: model.PlanChapter, Turn: "转折", Title: "第二章", Summary: "拜师"},
 			},
 		},
 		CreatedAt: now,
@@ -87,7 +91,7 @@ func TestImportProjectDiffsAgainstCurrentState(t *testing.T) {
 			edit: func(p ProjectProjection) ProjectProjection {
 				kept := p.Plan[:0]
 				for _, node := range p.Plan {
-					if node.ID != "c1" { // 去掉叶子章节，保留父节点避免结构冲突
+					if node.ID != "c1" { // 去掉一章，故事弧下还有章（D98）
 						kept = append(kept, node)
 					}
 				}

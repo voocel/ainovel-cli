@@ -1,0 +1,20 @@
+{
+  "id": "short-drama",
+  "name": "竖屏短剧",
+  "version": "1",
+  "prompts": {
+    "architect.story_design": "episodes.md",
+    "writer.chapter_plan": "beats.md",
+    "writer.chapter_draft": "script.md",
+    "writer.rewrite": "rewrite.md",
+    "editor.style_review": "review.md"
+  },
+  "replace": ["writer.chapter_plan", "writer.chapter_draft", "writer.rewrite", "editor.style_review"],
+  "templates": ["scene.md"],
+  "scopes": {
+    "scene.md": ["writer.chapter_draft", "editor.style_review"]
+  },
+  "context": { "prioritize": ["relationships", "character_knowledge"] },
+  "review": { "focus": ["静音看第一场能不能看出冲突？", "结尾的动作有没有改变下一集的选择？"] },
+  "evals": ["format.jsonc"]
+}

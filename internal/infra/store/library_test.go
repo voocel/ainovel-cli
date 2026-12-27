@@ -16,11 +16,8 @@ func TestLibrarySummaryCountsLatestLiveChapters(t *testing.T) {
 	ctx := context.Background()
 	target := model.AuthorityTarget{Kind: model.AuthorityProject, ID: "long-book"}
 	intent := json.RawMessage(`{"premise":"雨夜来信"}`)
-	compass := json.RawMessage(`{"scale_max":600,"ending":"送完最后一封信","final":500}`)
-	compassRef := model.DocumentRef{Kind: model.DocumentCompass, ID: model.SingletonDocumentID}
 	patches := []model.Patch{
 		{Document: model.DocumentRef{Kind: model.DocumentIntent, ID: "root"}, Operation: model.PatchPut, Content: intent},
-		{Document: compassRef, Operation: model.PatchPut, Content: compass},
 		// 已规划章数只数 chapter 节点：卷弧不算。
 		{Document: model.DocumentRef{Kind: model.DocumentPlan, ID: "arc-1"}, Operation: model.PatchPut, Content: json.RawMessage(`{"id":"arc-1","kind":"arc","parent_id":"v","order":1,"title":"弧","summary":"s"}`)},
 		{Document: model.DocumentRef{Kind: model.DocumentPlan, ID: "c-1"}, Operation: model.PatchPut, Content: json.RawMessage(`{"id":"c-1","kind":"chapter","turn":"转折","parent_id":"arc-1","order":1,"title":"章","summary":"s"}`)},
@@ -39,15 +36,21 @@ func TestLibrarySummaryCountsLatestLiveChapters(t *testing.T) {
 	}
 	summaries, err := s.ListProjectSummaries(ctx, operationTime())
 	if err != nil || len(summaries) != 1 || summaries[0].Written != 499 || summaries[0].Planned != 2 ||
-		string(summaries[0].Intent) != string(intent) || string(summaries[0].Compass) != string(compass) {
+		string(summaries[0].Intent) != string(intent) || summaries[0].Closed {
 		t.Fatalf("summary = %+v, %v", summaries, err)
 	}
-	// 罗盘删除后摘要里没有罗盘，而不是读到删除前的旧版本。
-	if _, err := commitTestProposal(ctx, s, testChange("drop-compass", target, 2, model.Patch{Document: compassRef, Operation: model.PatchDelete})); err != nil {
-		t.Fatal(err)
+	// 收官看终章弧的最新版本：标上即收官，撤回后不再读到旧版本（D98）。
+	arc := func(finale bool) model.Patch {
+		content, _ := json.Marshal(model.PlanNode{ID: "arc-1", Kind: model.PlanArc, ParentID: "v", Order: 1, Title: "弧", Summary: "s", Finale: finale})
+		return model.Patch{Document: model.DocumentRef{Kind: model.DocumentPlan, ID: "arc-1"}, Operation: model.PatchPut, Content: content}
 	}
-	if summaries, err = s.ListProjectSummaries(ctx, operationTime()); err != nil || summaries[0].Compass != nil {
-		t.Fatalf("summary after compass delete = %+v, %v", summaries, err)
+	for revision, finale := range []bool{true, false} {
+		if _, err := commitTestProposal(ctx, s, testChange(fmt.Sprint("finale-", finale), target, model.Revision(revision+2), arc(finale))); err != nil {
+			t.Fatal(err)
+		}
+		if summaries, err = s.ListProjectSummaries(ctx, operationTime()); err != nil || summaries[0].Closed != finale {
+			t.Fatalf("summary with finale=%v: %+v, %v", finale, summaries, err)
+		}
 	}
 }
 

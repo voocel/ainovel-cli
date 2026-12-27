@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/voocel/ainovel-cli/internal/app/novel"
+	"github.com/voocel/ainovel-cli/internal/app/resource"
 	"github.com/voocel/ainovel-cli/internal/app/task"
 	"github.com/voocel/ainovel-cli/internal/bootstrap"
 	"github.com/voocel/ainovel-cli/internal/domain/model"
@@ -21,18 +22,23 @@ func runQuick(ctx context.Context, api *bootstrap.App, args []string, stdout, st
 	userID := flags.String("user", "", "User ID")
 	premise := flags.String("premise", "", "一句话创作要求")
 	chapters := flags.Int("chapters", novel.KeepChapters, "全书章数：正数固定，0 交给 AI；不传则沿用上次设定（新作品交给 AI）")
-	extend := flags.Bool("extend", false, "续写：篇幅交给 AI 并撤回收官承诺，由 AI 决定再写多少；不能同时固定 --chapters")
+	extend := flags.Bool("extend", false, "续写：篇幅交给 AI 并撤回收官，由 AI 决定再写多少；不能同时固定 --chapters")
 	approval := flags.String("approval", "", "审批预设 auto/milestone/manual；留空沿用进行中的创作")
 	workerID := flags.String("worker", "quick-worker", "Worker instance ID")
 	lease := flags.Duration("lease", task.DefaultLease, "每个 Operation 的 Worker lease")
 	var packIDs, profileRefs stringValues
-	flags.Var(&packIDs, "pack", "启用 Pack ID；可重复")
+	preset := flags.String("preset", "", presetHelp)
+	flags.Var(&packIDs, "pack", "按顺序启用 Pack id 或 id@revision，可重复")
 	flags.Var(&profileRefs, "creator-profile", "启用 id@scope Creator Profile；可重复")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 || *projectID == "" || *userID == "" || *premise == "" {
 		return fmt.Errorf("quick write 需要 --project --user --premise")
+	}
+	packs, err := resource.SelectPacks(*preset, packIDs)
+	if err != nil {
+		return err
 	}
 	profiles, err := parseCreatorProfileRefs(profileRefs)
 	if err != nil {
@@ -42,7 +48,7 @@ func runQuick(ctx context.Context, api *bootstrap.App, args []string, stdout, st
 		ProjectID: *projectID, UserID: *userID, Premise: *premise,
 		Chapters: *chapters, Extend: *extend, Approval: model.ApprovalPolicy(*approval),
 		WorkerID: *workerID, LeaseDuration: *lease,
-		Packs: packRefs(packIDs), CreatorProfiles: profiles,
+		Packs: packs, CreatorProfiles: profiles,
 		CreatedAt: time.Now().UTC(),
 	})
 	if err := writeResult(stdout, result, err); err != nil {

@@ -10,7 +10,7 @@ import (
 
 // §7.2：每个内置 Worker 与主编用到的 Slot 都必须有官方基线文本，官方包也不声明无人使用的 Slot。
 func TestOfficialPackCoversEveryBuiltinSlot(t *testing.T) {
-	loaded, err := pack.LoadFS(OfficialPack())
+	loaded, err := pack.LoadFS(Packs()["official"])
 	if err != nil {
 		t.Fatalf("load official pack: %v", err)
 	}

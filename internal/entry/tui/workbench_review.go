@@ -66,7 +66,7 @@ func (m model) candidateSummary() string {
 	}
 	parts = append(parts, d.view.Summary...)
 	if d.view.Compass != nil {
-		parts = append(parts, compassSummary(m.bench.snap.Length.Compass, *d.view.Compass))
+		parts = append(parts, compassSummary(m.bench.snap.Compass, *d.view.Compass))
 	}
 	if reason := strings.TrimSpace(d.proposal.Reason); reason != "" {
 		parts = append(parts, "说明："+oneLine(reason))
@@ -136,7 +136,7 @@ func (m model) reviewContent() (string, error) {
 	}
 	if view.Compass != nil {
 		section("故事罗盘")
-		body.WriteString(compassSummary(m.bench.snap.Length.Compass, *view.Compass) + "\n")
+		body.WriteString(compassSummary(m.bench.snap.Compass, *view.Compass) + "\n")
 	}
 	for _, chapter := range chapters {
 		section(fmt.Sprintf("第 %d 章 · %s", chapter.Number, m.chapterTitle(chapter.Number)))
@@ -169,32 +169,18 @@ func (m model) decisionActions() string {
 	}
 }
 
-// compassSummary 把罗盘变化说成人话（D63）：AI 申请超过护栏的篇幅上限时，这正是等你
-// 裁决的内容（D96）；固定篇幅下罗盘只有终局方向，没有篇幅上限与收官。
+// compassSummary 把罗盘变化说成人话（D98）：终局、走向与长线。
 func compassSummary(current *domainmodel.Compass, next domainmodel.Compass) string {
 	var before domainmodel.Compass
 	if current != nil {
 		before = *current
 	}
 	var parts []string
-	switch {
-	case before.ScaleMax == next.ScaleMax:
-	case next.ScaleMax == 0:
-		parts = append(parts, fmt.Sprintf("取消篇幅上限（原 %d 章）", before.ScaleMax))
-	case before.ScaleMax == 0:
-		parts = append(parts, fmt.Sprintf("篇幅上限 %d 章", next.ScaleMax))
-	default:
-		parts = append(parts, fmt.Sprintf("篇幅上限 %d → %d 章", before.ScaleMax, next.ScaleMax))
-	}
-	switch {
-	case before.Final == next.Final:
-	case next.Final == 0:
-		parts = append(parts, fmt.Sprintf("撤回收官（原 %d 章）", before.Final))
-	default:
-		parts = append(parts, fmt.Sprintf("收官 %d 章", next.Final))
-	}
 	if before.Ending != next.Ending {
 		parts = append(parts, "终局："+oneLine(next.Ending))
+	}
+	if !slices.Equal(before.Roadmap, next.Roadmap) {
+		parts = append(parts, "走向："+oneLine(strings.Join(next.Roadmap, "；")))
 	}
 	var added, answered []string
 	for _, thread := range next.Threads {
@@ -295,8 +281,11 @@ func (m model) detailReport() string {
 	if number == 0 {
 		section("篇幅与终局")
 		view.WriteString(lengthStatus(bench.snap.Length) + "\n")
-		if compass := bench.snap.Length.Compass; compass != nil && compass.Ending != "" {
+		if compass := bench.snap.Compass; compass != nil {
 			view.WriteString(benchTheme.Muted.Render("终局 ") + compass.Ending + "\n")
+			for _, stage := range compass.Roadmap {
+				view.WriteString(benchTheme.Muted.Render("走向 ") + stage + "\n")
+			}
 		}
 		if len(bench.snap.Threads) > 0 {
 			section(fmt.Sprintf("长线 · %d 条", len(bench.snap.Threads)))
@@ -339,6 +328,9 @@ func threadLine(thread workbench.Thread) string {
 	var notes []string
 	if thread.Advanced > 0 {
 		notes = append(notes, fmt.Sprintf("最近第 %d 章推进", thread.Advanced))
+	}
+	if thread.Planned > thread.Advanced && !thread.Answered {
+		notes = append(notes, fmt.Sprintf("第 %d 章计划推进，尚未确认", thread.Planned))
 	}
 	if thread.Quiet > 0 {
 		notes = append(notes, fmt.Sprintf("停了 %d 章", thread.Quiet))

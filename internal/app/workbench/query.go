@@ -16,6 +16,7 @@ import (
 	projectdoc "github.com/voocel/ainovel-cli/internal/app/project"
 	"github.com/voocel/ainovel-cli/internal/domain/creation"
 	"github.com/voocel/ainovel-cli/internal/domain/model"
+	"github.com/voocel/ainovel-cli/internal/domain/narrative"
 	"github.com/voocel/ainovel-cli/internal/infra/activity"
 	"github.com/voocel/ainovel-cli/internal/infra/store"
 )
@@ -131,7 +132,9 @@ type WorkbenchSnapshot struct {
 	Cast []CastMember `json:"cast,omitempty"`
 	// Threads 是长线（D91），按立起的先后。
 	Threads []Thread `json:"threads,omitempty"`
-	// Length 是篇幅口径（D63）：固定章数、故事罗盘与全书章数，与推导器同一规则。
+	// Compass 是故事罗盘（D98）：终局方向、走向与长线；尚未规划时为空。
+	Compass *model.Compass `json:"compass,omitempty"`
+	// Length 是篇幅（D98）：固定章数、是否收官与全书章数，与推导器同一规则。
 	Length novel.Length `json:"length"`
 }
 
@@ -141,6 +144,23 @@ func (s *Query) WorkbenchSnapshot(ctx context.Context, projectID string) (Workbe
 		return WorkbenchSnapshot{}, err
 	}
 	return s.snapshotFromProject(ctx, project)
+}
+
+// Compass 供主编按同一作品快照查长线，不必加载整个工作台。
+func (s *Query) Compass(ctx context.Context, project projectdoc.Snapshot) (*narrative.CompassView, error) {
+	if project.Compass == nil {
+		return nil, nil
+	}
+	verdicts, err := s.reviews.ListVerdicts(ctx, project)
+	if err != nil {
+		return nil, err
+	}
+	return reviewedCompass(project, novel.CurrentVerdicts(verdicts)), nil
+}
+
+func reviewedCompass(project projectdoc.Snapshot, current map[string]*novel.StoredVerdict) *narrative.CompassView {
+	story := narrative.New(narrative.Content{Compass: project.Compass, Plan: project.Plan, Manuscript: project.Manuscript})
+	return story.WithEvidence(novel.ThreadEvidence(project, current)).Compass()
 }
 
 func (s *Query) snapshotFromProject(ctx context.Context, project projectdoc.Snapshot) (WorkbenchSnapshot, error) {
@@ -225,10 +245,10 @@ func (s *Query) snapshotFromProject(ctx context.Context, project projectdoc.Snap
 		return WorkbenchSnapshot{}, err
 	}
 	snapshot.Outline = buildOutline(plan, proposed, project.Manuscript, snapshot.Candidates, writingPlanID)
-	snapshot.Length = novel.LengthOf(project, snapshot.Run)
+	snapshot.Compass, snapshot.Length = project.Compass, novel.LengthOf(project, snapshot.Run)
 	snapshot.Briefs = chapterBriefs(project, snapshot.Length.Final, current, novel.SatisfiedRequirements(project, snapshot.Length.Final, verdicts))
 	snapshot.Cast = castOf(project)
-	if compass := storyOf(project).Compass(); compass != nil {
+	if compass := reviewedCompass(project, current); compass != nil {
 		snapshot.Threads = compass.Threads
 	}
 	return snapshot, nil

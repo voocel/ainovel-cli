@@ -58,7 +58,7 @@ var allowedImports = map[string][]string{
 	"bootstrap":      {"assets", "app/binding", "app/chief", "app/diag", "domain/model", "infra/store", "domain/change", "domain/creation", "app/decision", "app/novel", "domain/operation", "app/profile", "app/project", "app/resource", "app/task", "app/workbench", "infra/activity", "infra/capability"},
 	"infra/config":   {},
 	"entry/headless": {"app/binding", "app/diag", "domain/model", "bootstrap", "domain/creation", "app/decision", "app/novel", "app/profile", "app/project", "app/resource", "app/task", "infra/jsonc"},
-	"entry/tui":      {"app/binding", "app/chief", "app/diag", "infra/activity", "domain/model", "bootstrap", "app/decision", "app/novel", "app/project", "app/workbench", "infra/config", "infra/jsonc"},
+	"entry/tui":      {"app/binding", "app/chief", "app/diag", "infra/activity", "domain/model", "bootstrap", "app/decision", "app/novel", "app/project", "app/resource", "app/workbench", "infra/config", "infra/jsonc"},
 }
 
 // Tests may open a real store for assembly; entry production code may not.

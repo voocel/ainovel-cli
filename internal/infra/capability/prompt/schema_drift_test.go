@@ -29,13 +29,14 @@ func TestToolSchemaFieldsAreDecodable(t *testing.T) {
 		{ToolProposalSubmit, "", submission},
 		{ToolProposalSubmit, "compass", jsonFields(narrative.CompassEdit{})},
 		{ToolProposalSubmit, "threads[]", jsonFields(narrative.ThreadEdit{})},
-		{ToolProposalSubmit, "volumes[]", jsonFields(narrative.VolumeEdit{})},
-		{ToolProposalSubmit, "arcs[]", jsonFields(narrative.ArcEdit{})},
-		{ToolProposalSubmit, "chapters[]", jsonFields(narrative.ChapterEdit{})},
+		{ToolProposalSubmit, "add_volumes[]", jsonFields(narrative.NewVolume{})},
+		{ToolProposalSubmit, "add_arcs[]", jsonFields(narrative.NewArc{})},
+		{ToolProposalSubmit, "add_chapters[]", jsonFields(narrative.NewChapter{})},
+		{ToolProposalSubmit, "edit_volumes[]", jsonFields(narrative.VolumeRevision{})},
+		{ToolProposalSubmit, "edit_arcs[]", jsonFields(narrative.ArcRevision{})},
+		{ToolProposalSubmit, "edit_chapters[]", jsonFields(narrative.ChapterRevision{})},
 		{ToolProposalSubmit, "entities[]", jsonFields(narrative.EntityEdit{})},
 		{ToolProposalSubmit, "facts[]", jsonFields(narrative.FactEdit{})},
-		{ToolProposalSubmit, "confirm_facts[]", jsonFields(narrative.FactRef{})},
-		{ToolProposalSubmit, "remove_facts[]", jsonFields(narrative.FactRef{})},
 	}
 	for _, definition := range definitions {
 		for _, tool := range definition.Worker.Tools {
@@ -61,12 +62,11 @@ func TestToolSchemaFieldsAreDecodable(t *testing.T) {
 	}
 }
 
+// jsonFields 取结构体解码的字段名，内嵌结构体的字段按 encoding/json 的规则提升上来。
 func jsonFields(value any) []string {
 	var names []string
-	domain := reflect.TypeOf(value)
-	for i := 0; i < domain.NumField(); i++ {
-		name := strings.Split(domain.Field(i).Tag.Get("json"), ",")[0]
-		if name != "" && name != "-" {
+	for _, field := range reflect.VisibleFields(reflect.TypeOf(value)) {
+		if name := strings.Split(field.Tag.Get("json"), ",")[0]; name != "" && name != "-" {
 			names = append(names, name)
 		}
 	}
@@ -124,9 +124,12 @@ func TestChangeSchemaFieldsAreDecodable(t *testing.T) {
 		fields []string
 	}{
 		{"", append(jsonFields(narrative.Edit{}), "reason")},
-		{"volumes[]", jsonFields(narrative.VolumeEdit{})},
-		{"arcs[]", jsonFields(narrative.ArcEdit{})},
-		{"chapters[]", jsonFields(narrative.ChapterEdit{})},
+		{"add_volumes[]", jsonFields(narrative.NewVolume{})},
+		{"add_arcs[]", jsonFields(narrative.NewArc{})},
+		{"add_chapters[]", jsonFields(narrative.NewChapter{})},
+		{"edit_volumes[]", jsonFields(narrative.VolumeRevision{})},
+		{"edit_arcs[]", jsonFields(narrative.ArcRevision{})},
+		{"edit_chapters[]", jsonFields(narrative.ChapterRevision{})},
 		{"entities[]", jsonFields(narrative.EntityEdit{})},
 		{"facts[]", jsonFields(narrative.FactEdit{})},
 		{"remove_facts[]", jsonFields(narrative.FactRef{})},

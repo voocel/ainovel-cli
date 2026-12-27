@@ -22,13 +22,9 @@ func authorize(change model.Proposal, base model.DocumentSet, basis string) erro
 			return fmt.Errorf("AI changes to creator assets require user approval: %w", ErrUnauthorized)
 		}
 	}
-	// 创作领域规定的必须由用户裁决的 AI 变更（Intent、罗盘护栏）。
+	// 创作领域规定的必须由用户裁决的 AI 变更（Intent、删除罗盘）。
 	if change.Author.Machine() && decider.Kind != model.AuthorUser {
-		reason, err := model.RequiresUser(change, base)
-		if err != nil {
-			return err
-		}
-		if reason != "" {
+		if reason := model.RequiresUser(change); reason != "" {
 			return fmt.Errorf("%s: %w", reason, ErrUnauthorized)
 		}
 	}

@@ -245,8 +245,8 @@ func (m model) bookBrief(r *railText) {
 	snap := m.bench.snap
 	r.head("全书", benchTheme.Muted.Render(lengthStatus(snap.Length)))
 	ending := snap.Intent.EndingDirection
-	if ending == "" && snap.Length.Compass != nil {
-		ending = snap.Length.Compass.Ending
+	if ending == "" && snap.Compass != nil {
+		ending = snap.Compass.Ending
 	}
 	if ending != "" {
 		r.section("终局", "")
@@ -295,6 +295,8 @@ func threadState(thread workbench.Thread) string {
 	switch {
 	case thread.Answered:
 		return fmt.Sprintf("第 %d 章作答", thread.Answer)
+	case thread.Planned > thread.Advanced:
+		return fmt.Sprintf("第 %d 章待确认", thread.Planned)
 	case thread.Quiet > 0:
 		return fmt.Sprintf("停了 %d 章", thread.Quiet)
 	case thread.Advanced > 0:

@@ -16,7 +16,9 @@ v1 代码位于仓库根目录，Go module 为 `github.com/voocel/ainovel-cli`�
 - 用户控制：`locked / guided / open`、结构与按需语义影响、三种冲突处理、审批、拒绝、追加式回滚。
 - 能力定制：安装/分享 `.novelpack`、执行 Pack eval、保存分层 Creator Profile，并从真实正文 Revision Diff 生成跨书偏好候选。
 - Prompt 可观测：查看最终 Prompt、来源、真实文本 Diff 和 Pack Overlay lint；template/reference 明确作为 data。
-- 创作上下文：确定性 Context Builder 按任务装配依赖和约束，并按 Project Revision 持久化 Derived Cache；几十章以上所需的分层摘要与相关事实检索仍列在产品计划中。
+- 长篇创作按全书、故事弧和本章分层装配上下文。写作与审阅可按目标人物、别名、物件和共同长线召回早期事件，保留来源章号。
+- 工作台区分章纲安排和正文已确认的长线进展。普通推进允许留白，指定作答章必须核验答案。
+- 改稿和审阅按来源章回看人物当时的认知。扩弧时可见上一弧的章节结果、其他变化与尚未确认的长线。近期正文里跨章重现的片段会带上出处，供写手和编辑判断。
 - 长任务控制：精确运行、心跳续租、暂停、恢复、取消、调优先级、回收过期 lease 和显式 restart；Agent 消息与 Workspace 均可恢复。
 
 ## 启动
@@ -38,9 +40,20 @@ TUI 首次启动会进入模型设置（选服务商、填 API Key，再从服�
 
 连接名称可以自定义：顶层 `provider` 引用 `providers` 中的连接，连接的 `type` 指定协议（如 `openai`），`api` 选择 OpenAI 的 `chat` 或 `responses` 接口。每个连接保存自己的密钥、地址和模型列表，参见 [配置示例](settings.example.json)。
 
+规划、写作、审阅、主编分别使用 `architect`、`writer`、`editor`、`chief`。未单独设置的角色沿用默认模型。可以在工作台设置，也可以先用 `model list` 查看已保存的连接和模型，再按角色选择。以下示例中的连接名和模型名需换成自己的。
+
+```bash
+ainovel-cli --headless model list
+ainovel-cli --headless model use --role writer --connection my-proxy writing-model
+ainovel-cli --headless model use --role editor --connection review-proxy review-model
+ainovel-cli --headless model
+```
+
+写作和改稿共用 `writer`，审阅和 AI 制包共用 `editor`。同一服务商的两个模型如需不同 API，可分别配置两个连接。执行 `ainovel-cli --headless model use --role editor --inherit` 可让审阅重新跟随默认模型。
+
 从 v0 升级：v1 不读取 v0 的配置与作品，首次启动重新设置一次模型即可。`~/.ainovel` 下 v0 留下的 `config.json`、`config.example.jsonc`、`models-cache.json`、`last-error.log`、`rules/`、`style/` 与 v1 互不影响，不再使用 v0 可以删除；v0 的作品在当时启动目录的 `output/` 里。
 
-Headless 一句话写全书（篇幅由 AI 按故事在合适时收官，无人值守最多规划 300 章，更长需你确认；`--chapters N` 可固定全书章数，续跑不传则沿用上一轮设定；完本后加 `--extend` 续写，撤回收官承诺、由 AI 决定再写多少，TUI 完本后跟主编说“接着写”同义）：
+Headless 一句话写全书（篇幅由 AI 边写边规划，故事到了终点才收官；`--chapters N` 可固定全书章数，续跑不传则沿用上一轮设定；完本后加 `--extend` 续写，撤回收官、由 AI 决定再写多少，TUI 完本后跟主编说“接着写”同义）：
 
 ```bash
 go run ./cmd/ainovel-cli --headless quick write \
@@ -50,6 +63,16 @@ go run ./cmd/ainovel-cli --headless quick write \
 ```
 
 成功输出只展示作品 revision 和章节进度，不暴露 Proposal/ChangeSet 内部术语。若模型、工具、约束检查或版本发生真实错误，命令会明确失败，已落盘 Operation 与 Workspace 可供检查和恢复。
+
+新书可在创作要求里单独写一句 `每章约1200字。`。快速写作和工作台开书会把这句话记录为全书字数要求，沿用 `target_words` 的 ±10% 范围。按正文各段的 Unicode 字符数累计，含标点和段内空白，不含标题。支持阿拉伯数字的“每章 N 字”“每章约 N 字”“每章 N 字左右”。更复杂的范围请用 `project directive add` 设置。可以用 `project directive retire` 退役，续跑不会重新创建。
+
+固定章数时，规划到最后一章由程序标记终章弧。创作要求中的“第三章必须…”“第七章之前…”“第十章才…”等明确时点会随适用章节进入写作和审阅。“第七章之前”“第七章才”会让程序在动笔写第七章前先审完前六章。
+
+建议将不同的时间约定分句写。例如“第三章让她第一次取得寄存单。第七章之前哥哥不能知道寄存单的存在。第十章才揭开钥匙的用途。终章必须交代柜子里有什么、哥哥隐瞒的原因，并让她付出代价。”规划会看到未过期的约定，写手会看到本章要求和下一个指定事件。终章示例中的两个问题和一个后果会分别核验，判定满足时每项都须提供终章原文。工作台的章节要求也能查看这些约定。
+
+目前按中文句式识别明确章号、终章、结尾等时点。用“交代”“回答”“说明”等引出的顿号列表可拆项。自由表达仍保留在原始意图中，程序无法保证完整提取所有隐含约定。
+
+每次审阅都会对照原始要求，长线作答和终章的通过依据须引用指定章正文。程序验证引句出处，语义判断由审阅模型完成。提交受阻会进入 `waiting_user`，可查明原因后重新执行原命令。续跑保留草稿和错误，不再重放受阻的对话。
 
 ## 成品导出
 
@@ -74,7 +97,7 @@ project create|show|export|import|derived|revert|approval|overlay|assets|directi
 proposal show|approve|reject|resolve
 operation start|restart|run|show|events|pause|resume|cancel|priority|recover
 prompt show|sources|diff|lint|reload
-pack install|export|eval
+pack init|scan|generate|preview|compare|list|install|uninstall|purge|export|eval
 profile save|show|learn|candidates|confirm
 ```
 
@@ -88,9 +111,17 @@ profile save|show|learn|candidates|confirm
 4. `proposal show --id edit-1` 查看结构与语义影响；冲突时用 `proposal resolve --strategy rewrite_affected|reinterpret_future|abandon` 明确选择。
 5. `proposal approve --id edit-1 --user user-1` 提交新 Revision；需要撤销时用 `project revert` 生成反向提案。
 
-`operation start` 会冻结 Project Revision、Worker Profile、工具 Schema、Prompt、Pack、Creator Profile、模型配置与审批策略。配置变化只影响新 Operation；可用 `prompt diff` 比较两个 Execution Profile。
+`operation start` 会冻结 Project Revision、Worker Profile、工具 Schema、Prompt、Pack、Creator Profile 与审批策略。每次执行开始时按角色读取当时的模型绑定。可用 `prompt diff` 比较两个 Execution Profile。
 
 安装 Pack 或保存 Creator Profile 后，可用 `project assets` 把确认过的版本固定到作品；之后的新 Operation 会自动装配，也可在 `operation start`、`prompt reload` 或 `quick write` 上显式覆盖。书级创作规则用 `project overlay` 维护；用户创作要求用 `project directive add|retire|list` 维护（`--scope` 定范围、`--text` 保留原话、`--target-words` 等给出可校验的字数约束），命中的要求随任务进入写作与审阅，否决理由也会自动入账为该章要求。`prompt reload` 只编译并保存新的 Execution Profile，便于先执行 `show / sources / lint / diff`；它不会修改任何已存在的 Operation。旧任务要使用新配置时执行 `operation restart --from <old> --id <new>`，旧 Workspace 会显式播种到新任务。
+
+**自定义创作方法**　首页选择「创作包」，或在工作台输入 `/pack`。九个内置包可以自由组合，默认只用通用小说包。按 3 试选悬疑短剧，按 v 查看内容，按 c 复制成个人包。脚本可用 `ainovel-cli --headless pack preview --preset mystery-drama` 预览。详见[创作包指南](docs/packs.md)和[拆书笔记示例](examples/packs/clue-craft)。
+
+**AI 制包**　在创作包面板按 `a`，输入希望达到的效果，或选择 UTF-8 阅读笔记、作品选段。生成时会将要求和所选文件全文发送给编辑模型，结果保存为可编辑的本地草稿。核对后再安装、启用。命令行用法见[从笔记提炼创作方法](docs/packs.md#ai-制包)。
+
+**长篇拆书**　在制包表单按 `Ctrl+B`，填写作品路径和新目录。第一次回车在本地扫描，确认分段和预计调用次数后，再次回车逐段发送。可用 `Ctrl+R` 开启分析缓存，结果页可从全书技法追溯到原文位置。命令行可先运行 `ainovel-cli --headless pack scan --book novel.txt`，详见[长篇拆书](docs/packs.md#长篇拆书)。
+
+**同题试写**　在创作包面板按 `b` 记下基准组合，调整选包或顺序后按 `t`，输入一道题目。同一个写作模型分别生成两份正文，按候选组合的检查项逐项核对。也可在安装前[对比本地草稿](docs/packs.md#同题试写)。
 
 Pack 开发目录通过 `pack install --dir` 安装；`pack export --id <id> --file style.novelpack` 生成单文件分发包，接收方可用 `pack install --file` 或 `pack install --url` 安装。Pack 内 eval 是严格 JSONC，使用 `pack eval --id <id> --output chapter.txt` 执行。
 

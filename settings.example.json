@@ -1,13 +1,24 @@
 {
   "provider": "my-proxy",
   "model": "your-model-id",
+  "roles": {
+    "writer": { "provider": "my-proxy", "model": "writing-model" },
+    "editor": { "provider": "review-proxy", "model": "review-model" }
+  },
   "providers": {
     "my-proxy": {
       "type": "openai",
       "api": "chat",
       "api_key": "your-api-key",
       "base_url": "https://proxy.example.com/v1",
-      "models": ["your-model-id"]
+      "models": ["your-model-id", "writing-model"]
+    },
+    "review-proxy": {
+      "type": "openai",
+      "api": "responses",
+      "api_key": "your-review-api-key",
+      "base_url": "https://review.example.com/v1",
+      "models": ["review-model"]
     }
   }
 }

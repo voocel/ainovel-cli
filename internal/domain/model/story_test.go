@@ -58,9 +58,8 @@ func TestDocumentDependenciesIncludeStableParentAndPlan(t *testing.T) {
 	}
 }
 
-// 蓝图不变量（§6.3 D63/D67）：规划任务至少追加一章（或以现有章数收官），固定篇幅不超过
-// 全书章数；AI 定篇幅时罗盘必填，收官后按收官章数封顶，未收官不超过篇幅上限（D96）；
-// 罗盘只能由规划任务修改。
+// 蓝图的提交契约（D98）：规划在末尾追加章节，或在故事到了终点时标出终章弧收官；交给 AI 时
+// 没有任何篇幅数字可守，固定篇幅时写到用户章数的那次规划收官；罗盘只能由规划任务修改。
 func TestValidateBlueprint(t *testing.T) {
 	chapters := func(ids ...int) []PlanNode {
 		var nodes []PlanNode
@@ -68,6 +67,16 @@ func TestValidateBlueprint(t *testing.T) {
 			nodes = append(nodes, PlanNode{ID: fmt.Sprintf("chapter-%d", n), Kind: PlanChapter, Turn: "转折", ParentID: "arc-1", Order: n, Title: "章", Summary: "推进"})
 		}
 		return nodes
+	}
+	upTo := func(from, to int) []int {
+		var ids []int
+		for n := from; n <= to; n++ {
+			ids = append(ids, n)
+		}
+		return ids
+	}
+	arc := func(finale bool) PlanNode {
+		return PlanNode{ID: "arc-1", Kind: PlanArc, ParentID: "volume-1", Order: 1, Title: "弧", Summary: "推进", Finale: finale}
 	}
 	put := func(t *testing.T, ref DocumentRef, value any) Patch {
 		t.Helper()
@@ -84,8 +93,9 @@ func TestValidateBlueprint(t *testing.T) {
 		}
 		return patches
 	}
-	compass := func(t *testing.T, scaleMax, final int) Patch {
-		return put(t, DocumentRef{Kind: DocumentCompass, ID: SingletonDocumentID}, Compass{ScaleMax: scaleMax, Ending: "称帝", Final: final})
+	finale := func(t *testing.T) Patch { return put(t, DocumentRef{Kind: DocumentPlan, ID: "arc-1"}, arc(true)) }
+	compass := func(t *testing.T) Patch {
+		return put(t, DocumentRef{Kind: DocumentCompass, ID: SingletonDocumentID}, Compass{Ending: "称帝", Roadmap: []string{"称王：先取北境"}})
 	}
 	extend := func(t *testing.T, fixed, existing int) Operation {
 		input, err := json.Marshal(RevisePlanInput{FixedChapters: fixed, ExistingChapters: existing})
@@ -94,8 +104,8 @@ func TestValidateBlueprint(t *testing.T) {
 		}
 		return Operation{Kind: OperationRevisePlan, Input: input}
 	}
-	develop := func(t *testing.T, fixed int) Operation {
-		input, err := json.Marshal(DevelopPlanInput{FixedChapters: fixed})
+	develop := func(t *testing.T) Operation {
+		input, err := json.Marshal(DevelopPlanInput{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,25 +118,12 @@ func TestValidateBlueprint(t *testing.T) {
 		}
 		return s
 	}
-	upTo := func(n int) []PlanNode {
-		ids := make([]int, n)
-		for i := range ids {
-			ids[i] = i + 1
-		}
-		return chapters(ids...)
-	}
-	base := blueprint(&Compass{Ending: "称帝"}, chapters(1, 2, 3)...)
-	nearCap := blueprint(&Compass{Ending: "称帝"}, upTo(CompassAutonomyCeiling-1)...)
-	atCap := blueprint(&Compass{Ending: "称帝"}, upTo(CompassAutonomyCeiling)...)
-	unbounded := blueprint(nil, chapters(1, 2, 3)...)
-	stage := PlanNode{ID: "volume-2", Kind: PlanVolume, Order: 2, Title: "卷", Summary: "下一阶段"}
-	staged := blueprint(&Compass{Ending: "称帝"}, append(chapters(1, 2, 3), stage)...)
-	dropStage := Patch{Document: DocumentRef{Kind: DocumentPlan, ID: stage.ID}, Operation: PatchDelete}
+	base := blueprint(&Compass{Ending: "称帝"}, append(chapters(1, 2, 3), arc(false))...)
+	unbounded := blueprint(nil, append(chapters(1, 2, 3), arc(false))...)
 	open := func(t *testing.T) Operation { return extend(t, 0, 3) }
-	nearCapOp := func(t *testing.T) Operation { return extend(t, 0, CompassAutonomyCeiling-1) }
-	atCapOp := func(t *testing.T) Operation { return extend(t, 0, CompassAutonomyCeiling) }
 	fixedSix := func(t *testing.T) Operation { return extend(t, 6, 3) }
 	chapterOp, _ := json.Marshal(WriteChapterInput{ChapterPlanID: "chapter-1"})
+	write := func(*testing.T) Operation { return Operation{Kind: OperationWriteChapter, Input: chapterOp} }
 	for _, c := range []struct {
 		name      string
 		operation func(*testing.T) Operation
@@ -134,78 +131,53 @@ func TestValidateBlueprint(t *testing.T) {
 		patches   func(*testing.T) []Patch
 		ok        bool
 	}{
-		// 章数由规划者决定（D67）：边界只守进展与上界。
+		// 章数由规划者决定（D67），篇幅交给 AI 时没有上界：书写多长由故事走到哪里决定。
 		{"open phase appends as many as it sees fit", open, base,
 			func(t *testing.T) []Patch { return plans(t, 4, 5, 6, 7, 8, 9) }, true},
 		{"open phase may append a single chapter", open, base,
 			func(t *testing.T) []Patch { return plans(t, 4) }, true},
+		{"open phase has no length bound", open, base,
+			func(t *testing.T) []Patch { return plans(t, upTo(4, 400)...) }, true},
 		{"open phase must append at least one chapter", open, base,
 			func(t *testing.T) []Patch { return plans(t, 3) }, false},
-		// 篇幅不预计（D96）：未收官的蓝图只受护栏约束，触及时收官或申请更高的上限。
-		{"an unfinished plan may reach the guardrail", nearCapOp, nearCap,
-			func(t *testing.T) []Patch { return plans(t, CompassAutonomyCeiling) }, true},
-		{"an unfinished plan cannot pass the guardrail", nearCapOp, nearCap,
-			func(t *testing.T) []Patch { return plans(t, CompassAutonomyCeiling, CompassAutonomyCeiling+1) }, false},
-		{"a higher limit lets the plan pass the guardrail", nearCapOp, nearCap,
+		// 收官是标出终章弧，不是声明章数。
+		{"the finale closes with new chapters", open, base,
+			func(t *testing.T) []Patch { return append(plans(t, 4, 5), finale(t)) }, true},
+		{"the finale may close on the existing chapters", open, base,
+			func(t *testing.T) []Patch { return []Patch{finale(t)} }, true},
+		{"the first plan may close a short story", develop, blueprint(nil),
 			func(t *testing.T) []Patch {
-				return append(plans(t, CompassAutonomyCeiling, CompassAutonomyCeiling+1), compass(t, CompassAutonomyCeiling+100, 0))
+				return append(plans(t, 1, 2), put(t, DocumentRef{Kind: DocumentPlan, ID: "arc-1"}, arc(true)), compass(t))
 			}, true},
-		{"at the guardrail the plan closes with a final", atCapOp, atCap,
-			func(t *testing.T) []Patch { return []Patch{compass(t, 0, CompassAutonomyCeiling)} }, true},
-		{"at the guardrail an unfinished plan cannot grow", atCapOp, atCap,
-			func(t *testing.T) []Patch { return plans(t, CompassAutonomyCeiling+1) }, false},
-		{"final may roll below it", open, base,
-			func(t *testing.T) []Patch { return append(plans(t, 4, 5), compass(t, 0, 8)) }, true},
-		{"final may close on the existing chapters", open, base,
-			func(t *testing.T) []Patch { return []Patch{compass(t, 0, 3)} }, true},
-		{"final cannot be passed", open, base,
-			func(t *testing.T) []Patch { return append(plans(t, 4, 5, 6), compass(t, 0, 5)) }, false},
-		{"final ahead still needs progress", open, base,
-			func(t *testing.T) []Patch { return []Patch{compass(t, 0, 5)} }, false},
-		{"final below the planned chapters is rejected", open, base,
-			func(t *testing.T) []Patch { return []Patch{compass(t, 0, 2)} }, false},
-		// 写到最后一章的蓝图就是全书（D97）：没展开的卷要删去，收官章还没规划完时可以留着。
-		{"closing cannot leave an unexpanded volume", open, staged,
-			func(t *testing.T) []Patch { return []Patch{compass(t, 0, 3)} }, false},
-		{"closing removes the unexpanded volume", open, staged,
-			func(t *testing.T) []Patch { return []Patch{dropStage, compass(t, 0, 3)} }, true},
-		{"an unexpanded volume waits while the final is ahead", open, staged,
-			func(t *testing.T) []Patch { return append(plans(t, 4), compass(t, 0, 6)) }, true},
-		{"a fixed length plan cannot leave an unexpanded volume", fixedSix, blueprint(nil, append(chapters(1, 2, 3), stage)...),
-			func(t *testing.T) []Patch { return plans(t, 4, 5, 6) }, false},
-		{"first plan may declare a final beyond its chapters", func(t *testing.T) Operation { return develop(t, 0) }, blueprint(nil),
-			func(t *testing.T) []Patch { return append(plans(t, 1, 2), compass(t, 0, 5)) }, true},
-		{"AI length requires a compass", open, unbounded,
-			func(t *testing.T) []Patch { return plans(t, 4, 5, 6) }, false},
+		// 固定篇幅是用户的数字：蓝图不超过它，写到它的那次规划收官，此前不收官。
 		{"fixed length allows any count up to it", fixedSix, unbounded,
 			func(t *testing.T) []Patch { return plans(t, 4) }, true},
-		{"fixed length may be laid out at once", fixedSix, unbounded,
-			func(t *testing.T) []Patch { return plans(t, 4, 5, 6) }, true},
+		{"fixed length closes when the plan reaches it", fixedSix, unbounded,
+			func(t *testing.T) []Patch { return append(plans(t, 4, 5, 6), finale(t)) }, true},
+		{"fixed length must close at its last chapter", fixedSix, unbounded,
+			func(t *testing.T) []Patch { return plans(t, 4, 5, 6) }, false},
+		{"fixed length cannot close early", fixedSix, unbounded,
+			func(t *testing.T) []Patch { return append(plans(t, 4), finale(t)) }, false},
 		{"fixed length cannot be passed", fixedSix, unbounded,
-			func(t *testing.T) []Patch { return plans(t, 4, 5, 6, 7) }, false},
+			func(t *testing.T) []Patch { return append(plans(t, 4, 5, 6, 7), finale(t)) }, false},
 		{"fixed length must append a chapter", fixedSix, unbounded,
 			func(t *testing.T) []Patch { return plans(t, 3) }, false},
-		{"only planning tasks may change the compass", func(*testing.T) Operation { return Operation{Kind: OperationWriteChapter, Input: chapterOp} }, base,
-			func(t *testing.T) []Patch { return []Patch{compass(t, 0, 3)} }, false},
-		{"non-planning tasks cannot add chapter nodes", func(*testing.T) Operation { return Operation{Kind: OperationWriteChapter, Input: chapterOp} }, base,
+		{"fixed length planning writes the compass", fixedSix, unbounded,
+			func(t *testing.T) []Patch { return append(plans(t, 4), compass(t)) }, true},
+		{"only planning tasks may change the compass", write, base,
+			func(t *testing.T) []Patch { return []Patch{compass(t)} }, false},
+		{"non-planning tasks cannot add chapter nodes", write, base,
 			func(t *testing.T) []Patch { return plans(t, 4) }, false},
-		{"non-planning tasks may edit existing nodes", func(*testing.T) Operation { return Operation{Kind: OperationWriteChapter, Input: chapterOp} }, base,
+		{"non-planning tasks may edit existing nodes", write, base,
 			func(t *testing.T) []Patch { return plans(t, 3) }, true},
-		{"fixed length leaves the compass to the user", fixedSix, base,
-			func(t *testing.T) []Patch { return append(plans(t, 4, 5, 6), compass(t, 6, 6)) }, false},
-		// 终局方向总由规划写（D70）：两种篇幅下罗盘都可以只有终局（D96）。
-		{"fixed length writes an ending-only compass", fixedSix, unbounded,
-			func(t *testing.T) []Patch { return append(plans(t, 4), compass(t, 0, 0)) }, true},
-		{"AI length accepts an ending-only compass", open, unbounded,
-			func(t *testing.T) []Patch { return append(plans(t, 4, 5), compass(t, 0, 0)) }, true},
 		{"planning may not remove chapter nodes", open, base,
 			func(t *testing.T) []Patch {
-				return []Patch{{Document: DocumentRef{Kind: DocumentPlan, ID: "chapter-3"}, Operation: PatchDelete}, compass(t, 0, 5)}
+				return []Patch{{Document: DocumentRef{Kind: DocumentPlan, ID: "chapter-3"}, Operation: PatchDelete}, finale(t)}
 			}, false},
 		{"deleting the compass keeps a node named root", open,
 			blueprint(&Compass{Ending: "称帝"}, append(chapters(1, 2), PlanNode{ID: "root", Kind: PlanChapter, Turn: "转折", ParentID: "arc-1", Order: 3, Title: "章", Summary: "推进"})...),
 			func(t *testing.T) []Patch {
-				return append(plans(t, 4, 5, 6), Patch{Document: DocumentRef{Kind: DocumentCompass, ID: SingletonDocumentID}, Operation: PatchDelete}, compass(t, 0, 0))
+				return append(plans(t, 4, 5, 6), Patch{Document: DocumentRef{Kind: DocumentCompass, ID: SingletonDocumentID}, Operation: PatchDelete}, compass(t))
 			}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -271,15 +243,12 @@ func TestCompassValidateAndNeverDependency(t *testing.T) {
 		compass Compass
 		ok      bool
 	}{
-		// 收官承诺不超过篇幅上限：护栏，或用户认可的更高上限（D96）。
+		// 罗盘只装方向（D98）：终局必有，走向逐段不空、不重复。
 		{Compass{Ending: "称帝"}, true},
-		{Compass{Ending: "称帝", Final: CompassAutonomyCeiling}, true},
-		{Compass{Ending: "称帝", Final: CompassAutonomyCeiling + 1}, false},
-		{Compass{ScaleMax: 450, Ending: "称帝", Final: 450}, true},
-		{Compass{ScaleMax: 450, Ending: "称帝", Final: 451}, false},
-		{Compass{ScaleMax: -1, Ending: "称帝"}, false},
-		{Compass{ScaleMax: 450}, false},
-		{Compass{Ending: "称帝", Final: -1}, false},
+		{Compass{Roadmap: []string{"称王：先取北境"}}, false},
+		{Compass{Ending: "称帝", Roadmap: []string{"称王：先取北境", "称帝：南下"}}, true},
+		{Compass{Ending: "称帝", Roadmap: []string{"称王：先取北境", "称王：先取北境"}}, false},
+		{Compass{Ending: "称帝", Roadmap: []string{" "}}, false},
 		// 长线（D91）：每条有问题，ID 与短名各不相同。
 		{Compass{Ending: "称帝", Threads: []StoryThread{{ID: "t1", Name: "王位", Question: "能否称帝"}, {ID: "t2", Name: "旧债", Question: "父仇谁报"}}}, true},
 		{Compass{Ending: "称帝", Threads: []StoryThread{{ID: "t1", Name: "王位"}}}, false},
@@ -295,6 +264,65 @@ func TestCompassValidateAndNeverDependency(t *testing.T) {
 		DependsOn: []DocumentRef{{Kind: DocumentCompass, ID: SingletonDocumentID}}}
 	if err := node.Validate(); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("compass dependency error = %v, want ErrInvalid", err)
+	}
+}
+
+// 蓝图的形状（D98）：只装展开到章的结构；终章弧只在故事弧上，是最后一个故事弧，全书末章在它
+// 里面。对所有作者成立，用户的直接修改也一样。
+func TestPlanShape(t *testing.T) {
+	volume := func(id string, order int) PlanNode {
+		return PlanNode{ID: id, Kind: PlanVolume, Order: order, Title: "卷" + id, Summary: "阶段"}
+	}
+	arc := func(id, parent string, order int, finale bool) PlanNode {
+		return PlanNode{ID: id, Kind: PlanArc, ParentID: parent, Order: order, Title: "弧" + id, Summary: "推进", Finale: finale}
+	}
+	chapter := func(id, parent string, order int) PlanNode {
+		return PlanNode{ID: id, Kind: PlanChapter, ParentID: parent, Order: order, Title: "章" + id, Summary: "推进", Turn: "转折"}
+	}
+	shape := func(nodes ...PlanNode) story {
+		s := story{plans: make(map[string]PlanNode)}
+		for _, node := range nodes {
+			s.plans[node.ID] = node
+		}
+		return s
+	}
+	for _, c := range []struct {
+		name string
+		plan story
+		ok   bool
+	}{
+		{"an open plan laid out to chapters", shape(volume("v1", 1), arc("a1", "v1", 1, false), chapter("c1", "a1", 1)), true},
+		{"a closed plan ends in its finale", shape(volume("v1", 1), arc("a1", "v1", 1, false), chapter("c1", "a1", 1),
+			arc("a2", "v1", 2, true), chapter("c2", "a2", 2)), true},
+		{"an arc without chapters is an intention, not structure", shape(volume("v1", 1), arc("a1", "v1", 1, false), chapter("c1", "a1", 1),
+			arc("a2", "v1", 2, false)), false},
+		{"a volume without arcs is an intention, not structure", shape(volume("v1", 1), arc("a1", "v1", 1, false), chapter("c1", "a1", 1),
+			volume("v2", 2)), false},
+		{"the finale is the last arc", shape(volume("v1", 1), arc("a1", "v1", 1, true), chapter("c1", "a1", 1),
+			arc("a2", "v1", 2, false), chapter("c2", "a2", 2)), false},
+		{"the last chapter is in the finale", shape(volume("v1", 1), arc("a1", "v1", 1, false), chapter("c1", "a1", 1),
+			arc("a2", "v1", 2, true), chapter("c2", "a2", 2), chapter("c3", "a1", 3)), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := c.plan.validatePlanShape()
+			if c.ok && err != nil {
+				t.Fatalf("rejected: %v", err)
+			}
+			if !c.ok && !errors.Is(err, ErrStructuralConflict) {
+				t.Fatalf("error = %v, want ErrStructuralConflict", err)
+			}
+		})
+	}
+	for _, kind := range []PlanNodeKind{PlanVolume, PlanChapter} {
+		node := PlanNode{ID: "n", Kind: kind, ParentID: "p", Title: "节点", Summary: "推进", Finale: true}
+		if kind == PlanVolume {
+			node.ParentID = ""
+		} else {
+			node.Turn = "转折"
+		}
+		if err := node.Validate(); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%s finale error = %v, want ErrInvalid", kind, err)
+		}
 	}
 }
 

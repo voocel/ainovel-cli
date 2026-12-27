@@ -14,12 +14,23 @@ func selectContext(content ProjectContent, kind model.OperationKind, task json.R
 	return buildStoryContext(content, kind, task, defaultPolicy)
 }
 
+func buildStoryContext(content ProjectContent, kind model.OperationKind, task json.RawMessage, policy contextPolicy) (selection, error) {
+	input, s, err := prepare(content, kind, task, policy)
+	if err != nil {
+		return selection{}, err
+	}
+	if err := s.task(kind, input, policy); err != nil {
+		return selection{}, err
+	}
+	return s.result(), nil
+}
+
 func TestContextKeyCanonicalizesEquivalentTaskJSON(t *testing.T) {
-	left, err := ViewKey(model.OperationWriteChapter, json.RawMessage(`{"chapter_plan_id":"chapter-1","note":"雨"}`))
+	left, err := defaultPolicy.ViewKey(model.OperationWriteChapter, json.RawMessage(`{"chapter_plan_id":"chapter-1","note":"雨"}`))
 	if err != nil {
 		t.Fatalf("left context key: %v", err)
 	}
-	right, err := ViewKey(model.OperationWriteChapter, json.RawMessage(`{ "note": "雨", "chapter_plan_id": "chapter-1" }`))
+	right, err := defaultPolicy.ViewKey(model.OperationWriteChapter, json.RawMessage(`{ "note": "雨", "chapter_plan_id": "chapter-1" }`))
 	if err != nil {
 		t.Fatalf("right context key: %v", err)
 	}
@@ -210,10 +221,10 @@ func TestBuildStoryContextSelectsDocumentsByOperation(t *testing.T) {
 }
 
 // 故事罗盘（D63）随固定段进入锚定装配的每类任务：规划、写作、审阅、事实核验都要知道
-// 篇幅与终局；显式范围的受影响重写不装。
+// 终局与走向；显式范围的受影响重写不装。
 func TestStoryContextCarriesTheCompass(t *testing.T) {
 	content := contextFixture()
-	content.Compass = &model.Compass{ScaleMax: 60, Ending: "问鼎大道"}
+	content.Compass = &model.Compass{Ending: "问鼎大道", Roadmap: []string{"入内门：争夺真传"}}
 	compass := model.DocumentRef{Kind: model.DocumentCompass, ID: model.SingletonDocumentID}.Key()
 	for kind, task := range map[model.OperationKind]string{
 		model.OperationDevelopPlan:    `{}`,
@@ -235,7 +246,7 @@ func TestStoryContextCarriesTheCompass(t *testing.T) {
 func TestModelViewRendersStoryLanguage(t *testing.T) {
 	content := contextFixture()
 	content.Ownership = []model.OwnershipRule{{Target: model.DocumentRef{Kind: model.DocumentManuscript, ID: "chapter-1"}, Control: model.ControlLocked}}
-	view, err := BuildModelView(content, model.OperationRewriteChapter, json.RawMessage(rewriteChapter2Task))
+	view, err := defaultPolicy.BuildModelView(content, &Epoch{Base: content}, model.OperationRewriteChapter, json.RawMessage(rewriteChapter2Task))
 	if err != nil {
 		t.Fatalf("build view: %v", err)
 	}
@@ -243,7 +254,7 @@ func TestModelViewRendersStoryLanguage(t *testing.T) {
 	if chapters := view.Context.Chapters; len(chapters) != 2 || chapters[1].Chapter != 2 || chapters[1].Text != "荒村正文\n夜话" {
 		t.Fatalf("chapters = %#v", chapters)
 	}
-	if string(view.Task) != `{"chapter":2,"findings":["底线改变"]}` {
+	if string(view.Task) != `{"chapter":2,"chapter_facts":[],"findings":["底线改变"]}` {
 		t.Fatalf("task = %s", view.Task)
 	}
 	if len(view.Ownership) != 1 || view.Ownership[0].Target != "第 1 章《第一章》的正文" {
@@ -350,7 +361,7 @@ func TestBuildStoryContextRejectsInvalidInput(t *testing.T) {
 func TestContextKeyIsCanonicalAndBoundToKindAndVersion(t *testing.T) {
 	key := func(kind model.OperationKind, task string) string {
 		t.Helper()
-		value, err := ViewKey(kind, json.RawMessage(task))
+		value, err := defaultPolicy.ViewKey(kind, json.RawMessage(task))
 		if err != nil {
 			t.Fatalf("context key for %s %s: %v", kind, task, err)
 		}
@@ -367,7 +378,7 @@ func TestContextKeyIsCanonicalAndBoundToKindAndVersion(t *testing.T) {
 	if base == key(model.OperationRewriteChapter, `{"chapter_plan_id":"c","directives":[]}`) {
 		t.Fatal("operation kind is not part of the context key")
 	}
-	if ViewKind != "model_view.v3" {
+	if ViewKind != "model_view.v10" {
 		t.Fatalf("schema version = %q", ViewKind)
 	}
 	for name, invalid := range map[string]struct {
@@ -379,7 +390,7 @@ func TestContextKeyIsCanonicalAndBoundToKindAndVersion(t *testing.T) {
 		"malformed task": {model.OperationWriteChapter, `{"a":`},
 		"two values":     {model.OperationWriteChapter, `{} {}`},
 	} {
-		if _, err := ViewKey(invalid.kind, json.RawMessage(invalid.task)); !errors.Is(err, model.ErrInvalid) {
+		if _, err := defaultPolicy.ViewKey(invalid.kind, json.RawMessage(invalid.task)); !errors.Is(err, model.ErrInvalid) {
 			t.Fatalf("%s: error = %v, want ErrInvalid", name, err)
 		}
 	}

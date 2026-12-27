@@ -81,9 +81,6 @@ func ChangeSchema() json.RawMessage {
 	properties := map[string]any{
 		"reason":       map[string]any{"type": "string", "description": "一句话说明为什么这么改，给用户看"},
 		"threads":      threadsSchema(),
-		"volumes":      planEditSchema("volume", "", ""),
-		"arcs":         planEditSchema("arc", "volume", "所属卷序号，新增时必填"),
-		"chapters":     planEditSchema("chapter", "arc", "所属故事弧序号，新增时必填"),
 		"entities":     entities,
 		"facts":        map[string]any{"type": "array", "items": fact, "description": "要确立或改变的设定"},
 		"remove_facts": map[string]any{"type": "array", "items": ref, "description": "不再成立的设定"},
@@ -107,6 +104,7 @@ func ChangeSchema() json.RawMessage {
 		"approval": map[string]any{"type": "string", "enum": []string{"auto", "milestone", "manual"},
 			"description": "审批方式：auto 自动放行，milestone 重大变化等用户确认，manual 每一步都等用户确认"},
 	}
+	planSchemas(properties)
 	return json.RawMessage(mustSchema(map[string]any{
 		"type": "object", "properties": properties, "required": []string{"reason"}, "additionalProperties": false,
 	}))

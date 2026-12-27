@@ -209,9 +209,8 @@ func lintSources(worker WorkerProfile, sources []Source) []Diagnostic {
 		if len(packs) < 2 {
 			continue
 		}
-		slices.Sort(packs)
 		diagnostics = append(diagnostics, Diagnostic{
-			Code: "multiple_pack_overlays", Message: fmt.Sprintf("多个 Pack 向 %s 追加 Overlay；按确定性 Pack 顺序合并", slot), Sources: packs,
+			Code: "multiple_pack_overlays", Message: fmt.Sprintf("多个 Pack 向 %s 追加 Overlay；按绑定顺序合并", slot), Sources: packs,
 		})
 	}
 	slices.SortFunc(diagnostics, func(a, b Diagnostic) int {

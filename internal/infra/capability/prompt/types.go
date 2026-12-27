@@ -77,9 +77,12 @@ type CompileRequest struct {
 	Packs           []VersionedPack
 	CreatorProfiles []VersionedCreatorProfile
 	Intent          model.Intent
-	// Ownership、StoryContext、Task 是已渲染成故事语言的模型视图（D66），编译器只做规范化。
+	// Ownership、StoryBook、StoryRecords、StoryContext、Task 是已渲染成故事语言的模型视图
+	// （D66），编译器只做规范化。全书层与弧层只有分层任务才有（D100）。
 	Ownership              json.RawMessage
 	OverlayRules           []string
+	StoryBook              json.RawMessage
+	StoryRecords           []json.RawMessage
 	StoryContext           json.RawMessage
 	Task                   json.RawMessage
 	BaseRevision           model.Revision
