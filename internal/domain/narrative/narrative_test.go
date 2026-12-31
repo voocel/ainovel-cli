@@ -19,7 +19,7 @@ func TestMilestonesFollowPlanningWritingAndRevisions(t *testing.T) {
 		task              model.TaskInput
 		current, upcoming int
 	}{
-		{&model.DevelopPlanInput{FixedChapters: 5}, 4, 0},
+		{&model.DevelopPlanInput{FixedChapters: 5}, 3, 0},
 		{&model.RevisePlanInput{ExistingChapters: 2, FixedChapters: 5}, 2, 0},
 		{&model.WriteChapterInput{ChapterPlanID: "c2"}, 1, 1},
 		{&model.RewriteChapterInput{ChapterID: "c2", ChapterPlanID: "c2"}, 1, 1},
@@ -31,7 +31,8 @@ func TestMilestonesFollowPlanningWritingAndRevisions(t *testing.T) {
 		}
 		var got struct {
 			schedule
-			Facts []FactView `json:"chapter_facts"`
+			CurrentPlan ChapterPlanView `json:"current_plan"`
+			Facts       []FactView      `json:"chapter_facts"`
 		}
 		if err := json.Unmarshal(raw, &got); err != nil {
 			t.Fatal(err)
@@ -40,6 +41,9 @@ func TestMilestonesFollowPlanningWritingAndRevisions(t *testing.T) {
 			t.Fatalf("%T: %s", tc.task, raw)
 		}
 		if tc.upcoming > 0 {
+			if got.CurrentPlan.Chapter != 2 || got.CurrentPlan.Title != "立誓" || got.CurrentPlan.Turn != "转折" {
+				t.Fatalf("写作和返工应直接看到目标章纲 %s", raw)
+			}
 			if _, writing := tc.task.(*model.WriteChapterInput); !writing && (len(got.Facts) != 1 || got.Facts[0].Chapter != 0) {
 				t.Fatalf("改稿只列本章事实，省略由任务确定的来源章 %s", raw)
 			}
@@ -49,6 +53,22 @@ func TestMilestonesFollowPlanningWritingAndRevisions(t *testing.T) {
 		} else if m := got.Milestones[tc.current-1]; m.Chapter != 5 || !slices.Equal(m.Targets, []string{"父亲为何签字", "弟弟的下落", "让她付出代价"}) {
 			t.Fatalf("收尾约定不完整 %s", raw)
 		}
+	}
+}
+
+func TestPlanHasOneRevealAndSeparateFinalAnswers(t *testing.T) {
+	story := fixture()
+	story.content.Intent.Premise = "第二十五章才揭开三个圆孔的用途，必须用它验证当夜某人的说法。第三十章完结，交代火是怎么起的、谁承担了谁的责任、陶青付出了什么代价。"
+	plan := story.schedule(0, 0, 30).Milestones
+	if len(plan) != 2 || plan[0].Chapter != 25 || plan[0].When != onlyAtChapter ||
+		!slices.Equal(plan[0].Targets, []string{"三个圆孔的用途", "用它验证当夜某人的说法"}) ||
+		plan[1].Chapter != 30 || !slices.Equal(plan[1].Targets, []string{"火是怎么起的", "谁承担了谁的责任", "陶青付出了什么代价"}) {
+		t.Fatalf("规划时点或终章答案不符: %+v", plan)
+	}
+	before := story.schedule(0, 24, 30)
+	if len(before.Milestones) != 1 || before.Milestones[0].When != BeforeChapter ||
+		len(before.Upcoming) != 1 || before.Upcoming[0].Chapter != 25 {
+		t.Fatalf("写作时仍需保密到第 24 章结束: %+v", before)
 	}
 }
 
@@ -375,6 +395,12 @@ func TestResolveChapterSubmissionUsesNaturalKeys(t *testing.T) {
 	}
 	decodePatch[model.ManuscriptChapter](t, patches, "manuscript:c3")
 
+	missing := Submission{Facts: []FactEdit{{Subject: "老许"}, {Subject: "小凡"}, {Subject: "老许"}, {Subject: "陶远"}}}
+	if _, err := story.Resolve(input, missing, []model.ManuscriptChapter{draft}); !errors.Is(err, model.ErrInvalid) ||
+		!strings.Contains(err.Error(), "实体「老许」、「陶远」不存在") {
+		t.Fatalf("应一次列出所有未登记的主体，排除已有别名 %v", err)
+	}
+
 	for name, submission := range map[string]Submission{
 		"unknown subject": {Facts: []FactEdit{{Subject: "路人", Predicate: "state.mood", Value: json.RawMessage(`"好"`)}}},
 		"bad predicate":   {Facts: []FactEdit{{Subject: "林凡", Predicate: "mood", Value: json.RawMessage(`"好"`)}}},
@@ -400,8 +426,9 @@ func TestResolveRedeclarationByNaturalKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	patches, err := story.Resolve(input, Submission{
+	resolved, err := story.ResolveSubmission(input, Submission{
 		Facts: []FactEdit{
+			{Action: "set", Subject: "林凡", Predicate: "state.realm", Value: json.RawMessage(`"筑基"`)},
 			{Action: "keep", Subject: "林凡", Predicate: "event.oath"},
 			{Action: "remove", Subject: "苏晴", Predicate: "rule.spirit_cost"},
 		},
@@ -409,7 +436,11 @@ func TestResolveRedeclarationByNaturalKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := patchIDs(patches); !slices.Equal(got, []string{"manuscript:c2/put", "canon:f2/put", "canon:f3/delete"}) {
+	if !slices.Equal(resolved.SetFacts, []string{"f1"}) {
+		t.Fatalf("仅 set 可送交独立核对: %v", resolved.SetFacts)
+	}
+	patches := resolved.Patches
+	if got := patchIDs(patches); !slices.Equal(got, []string{"manuscript:c2/put", "canon:f1/put", "canon:f2/put", "canon:f3/delete"}) {
 		t.Fatalf("patches = %v", got)
 	}
 	if oath := decodePatch[model.CanonFact](t, patches, "canon:f2"); string(oath.PreviousValue) != string(oath.Value) {

@@ -135,11 +135,21 @@ type FactRef struct {
 // Resolve 把故事语言提交解析成补丁：新文档由宿主分配 ID，已有文档按自然键定位，
 // 更新事实的 old_value 一律取自基线。跨文档不变量仍由 model.ValidateChange 执行。
 func (s *Story) Resolve(input model.TaskInput, submission Submission, drafts []model.ManuscriptChapter) ([]model.Patch, error) {
+	result, err := s.ResolveSubmission(input, submission, drafts)
+	return result.Patches, err
+}
+
+type ResolvedSubmission struct {
+	Patches  []model.Patch
+	SetFacts []string // 仅 set 的事实 ID。keep 同样产生写入补丁，但不能作为新申报发给编辑。
+}
+
+func (s *Story) ResolveSubmission(input model.TaskInput, submission Submission, drafts []model.ManuscriptChapter) (ResolvedSubmission, error) {
 	r := s.resolver(false)
 	if err := r.submission(input, submission, drafts); err != nil {
-		return nil, err
+		return ResolvedSubmission{}, err
 	}
-	return r.patches, nil
+	return ResolvedSubmission{Patches: r.patches, SetFacts: r.setFacts}, nil
 }
 
 func (s *Story) resolver(direct bool) *resolver {
@@ -225,9 +235,10 @@ func (r *resolver) outline(input model.TaskInput, outline *OutlineEdit) error {
 }
 
 type resolver struct {
-	story   *Story
-	ids     *idAllocator
-	patches []model.Patch
+	story    *Story
+	ids      *idAllocator
+	patches  []model.Patch
+	setFacts []string
 	// compass 是解析中的罗盘：基线的副本加本次的编辑，尚未规划时为 nil。
 	compass  *model.Compass
 	created  map[model.PlanNodeKind][]string // 本次新增的计划节点，按序号
@@ -519,16 +530,30 @@ func (r *resolver) entities(edits []EntityEdit) error {
 	return nil
 }
 
-// subject 解析事实主体：本次提交的实体优先，其次故事里已有的实体。
-func (r *resolver) subject(name string) (string, error) {
-	if id, ok := r.names[name]; ok {
-		return id, nil
+// 一次列齐缺失的主体，避免每补一个名字都要重发整份提案。
+func (r *resolver) resolveSubjects(edits []FactEdit) error {
+	var missing []string
+	for _, edit := range edits {
+		name := edit.Subject
+		if _, ok := r.names[name]; ok {
+			continue
+		}
+		entity, err := r.story.entity(name)
+		if errors.Is(err, model.ErrNotFound) {
+			if !slices.Contains(missing, name) {
+				missing = append(missing, name)
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		r.names[name] = entity.ID
 	}
-	entity, err := r.story.entity(name)
-	if errors.Is(err, model.ErrNotFound) {
-		return "", fmt.Errorf("实体「%s」不存在；新的人物、地点、物品或组织先在 entities 里建立: %w", name, model.ErrInvalid)
+	if len(missing) > 0 {
+		return fmt.Errorf("实体「%s」不存在。核对已有名称，将新主体一并填入同次提交的 entities，每项填写 name 和 kind，无需修改正文: %w", strings.Join(missing, "」、「"), model.ErrInvalid)
 	}
-	return entity.ID, err
+	return nil
 }
 
 // source 解析来源章：给了章号必须是本次改写的章，没给且只有一章时就是它；规划期事实没有来源章。
@@ -587,15 +612,15 @@ func (r *resolver) chapterID(number int) (string, error) {
 }
 
 func (r *resolver) facts(edits []FactEdit) error {
+	if err := r.resolveSubjects(edits); err != nil {
+		return err
+	}
 	for _, edit := range edits {
 		kind, ok := model.CanonKindOf(edit.Predicate)
 		if !ok {
 			return fmt.Errorf("谓词「%s」必须以 event.、state.、relation.、rule. 或 foreshadow. 开头: %w", edit.Predicate, model.ErrInvalid)
 		}
-		subject, err := r.subject(edit.Subject)
-		if err != nil {
-			return err
-		}
+		subject := r.names[edit.Subject]
 		source, err := r.source(edit.Chapter)
 		if err != nil {
 			return err
@@ -650,6 +675,7 @@ func (r *resolver) facts(edits []FactEdit) error {
 		if err := r.touch(fact, edit.Subject); err != nil {
 			return err
 		}
+		r.setFacts = append(r.setFacts, fact.ID)
 		if err := r.put(model.DocumentCanon, fact.ID, fact); err != nil {
 			return err
 		}

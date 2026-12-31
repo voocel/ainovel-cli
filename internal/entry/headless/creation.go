@@ -14,7 +14,7 @@ import (
 
 func runCreation(ctx context.Context, api *bootstrap.App, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("creation 需要 start、show、strategy、pause、cancel 或 events 子命令")
+		return fmt.Errorf("creation 需要 start、show、advise、strategy、pause、cancel 或 events 子命令")
 	}
 	switch args[0] {
 	case "start":
@@ -45,14 +45,18 @@ func runCreation(ctx context.Context, api *bootstrap.App, args []string, stdout,
 			CreatedAt: time.Now().UTC(),
 		})
 		return writeResult(stdout, run, err)
-	case "show":
-		flags := newFlags("creation show", stderr)
+	case "show", "advise":
+		flags := newFlags("creation "+args[0], stderr)
 		runID := flags.String("id", "", "Creation Run ID")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
-		if *runID == "" {
-			return fmt.Errorf("creation show 需要 --id")
+		if *runID == "" || flags.NArg() != 0 {
+			return fmt.Errorf("creation %s 需要 --id", args[0])
+		}
+		if args[0] == "advise" {
+			advice, err := api.Chief.Advise(ctx, *runID)
+			return writeResult(stdout, advice, err)
 		}
 		run, err := api.Runs.CreationRun(ctx, *runID)
 		run.StateReason = run.DisplayReason()

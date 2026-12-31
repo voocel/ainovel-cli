@@ -40,16 +40,19 @@ TUI 首次启动会进入模型设置（选服务商、填 API Key，再从服�
 
 连接名称可以自定义：顶层 `provider` 引用 `providers` 中的连接，连接的 `type` 指定协议（如 `openai`），`api` 选择 OpenAI 的 `chat` 或 `responses` 接口。每个连接保存自己的密钥、地址和模型列表，参见 [配置示例](settings.example.json)。
 
-规划、写作、审阅、主编分别使用 `architect`、`writer`、`editor`、`chief`。未单独设置的角色沿用默认模型。可以在工作台设置，也可以先用 `model list` 查看已保存的连接和模型，再按角色选择。以下示例中的连接名和模型名需换成自己的。
+规划、写作、改稿、审阅、主编分别使用 `architect`、`writer`、`reviser`、`editor`、`chief`。改稿默认跟随写手的连接、模型和推理强度，其他角色默认沿用全局设置。可以在工作台设置，也可以先用 `model list` 查看已保存的连接和模型，再按角色选择。以下示例中的连接名和模型名需换成自己的。
 
 ```bash
 ainovel-cli --headless model list
 ainovel-cli --headless model use --role writer --connection my-proxy writing-model
+ainovel-cli --headless model use --role reviser --connection my-proxy revision-model
 ainovel-cli --headless model use --role editor --connection review-proxy review-model
 ainovel-cli --headless model
 ```
 
-写作和改稿共用 `writer`，审阅和 AI 制包共用 `editor`。同一服务商的两个模型如需不同 API，可分别配置两个连接。执行 `ainovel-cli --headless model use --role editor --inherit` 可让审阅重新跟随默认模型。
+单独设置 `reviser` 后，自动修订和按要求重写使用该模型，初稿仍由 `writer` 负责。执行 `ainovel-cli --headless model use --role reviser --inherit` 可恢复跟随写手。审阅和 AI 制包共用 `editor`。同一服务商的两个模型如需不同 API，可分别配置两个连接。
+
+自动修订次数用完仍有用户要求未满足时，可运行 `ainovel-cli --headless creation advise --id <run-id>`。主编使用该版本绑定的 Pack 通用规则、`chief.converse` 方法和 Creator Profile，对照该章正文、章纲、要求和未解决的阻塞意见，给出原文证据与修改建议。结果包含项目版本、模型和本次用量。命令不会修改作品、接受稿件或续跑。其他等待原因直接返回运行状态，无需调用模型。
 
 从 v0 升级：v1 不读取 v0 的配置与作品，首次启动重新设置一次模型即可。`~/.ainovel` 下 v0 留下的 `config.json`、`config.example.jsonc`、`models-cache.json`、`last-error.log`、`rules/`、`style/` 与 v1 互不影响，不再使用 v0 可以删除；v0 的作品在当时启动目录的 `output/` 里。
 
@@ -70,7 +73,7 @@ go run ./cmd/ainovel-cli --headless quick write \
 
 建议将不同的时间约定分句写。例如“第三章让她第一次取得寄存单。第七章之前哥哥不能知道寄存单的存在。第十章才揭开钥匙的用途。终章必须交代柜子里有什么、哥哥隐瞒的原因，并让她付出代价。”规划会看到未过期的约定，写手会看到本章要求和下一个指定事件。终章示例中的两个问题和一个后果会分别核验，判定满足时每项都须提供终章原文。工作台的章节要求也能查看这些约定。
 
-目前按中文句式识别明确章号、终章、结尾等时点。用“交代”“回答”“说明”等引出的顿号列表可拆项。自由表达仍保留在原始意图中，程序无法保证完整提取所有隐含约定。
+目前按中文句式识别明确章号、终章、结尾等时点。用“交代”“回答”“说明”等引出的顿号列表可拆项。“第二十五章才揭开圆孔的用途，必须用它验证证词”会分别核对用途和验证动作。自由表达仍保留在原始意图中，程序无法保证完整提取所有隐含约定。可用[长篇回归样题](docs/product/v1-product-longform-quality.md#8-长篇回归样题)复查改稿前后的效果。
 
 每次审阅都会对照原始要求，长线作答和终章的通过依据须引用指定章正文。程序验证引句出处，语义判断由审阅模型完成。提交受阻会进入 `waiting_user`，可查明原因后重新执行原命令。续跑保留草稿和错误，不再重放受阻的对话。
 
@@ -115,7 +118,13 @@ profile save|show|learn|candidates|confirm
 
 安装 Pack 或保存 Creator Profile 后，可用 `project assets` 把确认过的版本固定到作品；之后的新 Operation 会自动装配，也可在 `operation start`、`prompt reload` 或 `quick write` 上显式覆盖。书级创作规则用 `project overlay` 维护；用户创作要求用 `project directive add|retire|list` 维护（`--scope` 定范围、`--text` 保留原话、`--target-words` 等给出可校验的字数约束），命中的要求随任务进入写作与审阅，否决理由也会自动入账为该章要求。`prompt reload` 只编译并保存新的 Execution Profile，便于先执行 `show / sources / lint / diff`；它不会修改任何已存在的 Operation。旧任务要使用新配置时执行 `operation restart --from <old> --id <new>`，旧 Workspace 会显式播种到新任务。
 
-**自定义创作方法**　首页选择「创作包」，或在工作台输入 `/pack`。九个内置包可以自由组合，默认只用通用小说包。按 3 试选悬疑短剧，按 v 查看内容，按 c 复制成个人包。脚本可用 `ainovel-cli --headless pack preview --preset mystery-drama` 预览。详见[创作包指南](docs/packs.md)和[拆书笔记示例](examples/packs/clue-craft)。
+**自定义创作方法**　首页选择「创作包」，或在工作台输入 `/pack`。内置包可以自由组合，默认只用通用小说包。按 3 试选悬疑短剧，按 v 查看内容，按 c 复制成个人包。脚本可用 `ainovel-cli --headless pack preview --preset mystery-drama` 预览。详见[创作包指南](docs/packs.md)和[拆书笔记示例](examples/packs/clue-craft)。
+
+**提交前核对**　需要约束揭晓时机或防止压缩时丢失证词，可在现有组合中加选「时序与改稿核对」包。例如在 `quick write` 中使用 `--pack official --pack official-longform --pack official-continuity`。命中条件时会额外调用编辑模型，发送相关章纲或改稿前后正文。默认关闭。也可以用 `checks` 和 Markdown 定义自己的检查，参见[场景细读示例](examples/packs/scene-craft)与[启用和费用](docs/packs.md#提交前核对)。
+
+**章纲因果核对**　加选 `official-causality` 后，编辑在增改章纲时核对关键选择，检查资源、时间和人物动机。默认关闭，命中时额外调用编辑模型。工作台 `/diag` 可查看[修改引文与保留理由](docs/packs.md#反馈如何核实)。
+
+**长篇阶段审阅**　加选 `official-serial-review` 后，编辑在第 1、3 章检查开篇，每 10 章核对人物选择与代价，在覆盖故事弧末章的审阅中对照已有审阅意见，补查尚未兑现的承诺。默认关闭，命中时额外调用编辑模型。也可在自己的 Pack 中[按章节安排核对](docs/packs.md#按章节安排核对)。
 
 **AI 制包**　在创作包面板按 `a`，输入希望达到的效果，或选择 UTF-8 阅读笔记、作品选段。生成时会将要求和所选文件全文发送给编辑模型，结果保存为可编辑的本地草稿。核对后再安装、启用。命令行用法见[从笔记提炼创作方法](docs/packs.md#ai-制包)。
 
@@ -127,7 +136,9 @@ Pack 开发目录通过 `pack install --dir` 安装；`pack export --id <id> --f
 
 URL 下载最多等待 1 分钟，大小限制为 16 MiB（按解压后的响应体计算）；本地归档不受下载限制。URL 安装可加 `--sha256 <64 位十六进制摘要>`，在解码和安装前校验下载文件的 SHA256；未提供时不校验文件摘要。该摘要可用 `shasum -a 256 style.novelpack` 获取，与安装结果中表示 Pack 内容身份的 `digest` 不同。
 
-Creator Profile 学习不是直接猜风格：先用 `profile learn --project <book> --from <revision> --to <revision>` 比较用户实际改稿，`profile candidates` 查看候选，最后 `profile confirm` 才让规则跨书生效。
+用 `profile learn --project <book> --from <revision> --to <revision>` 比较实际改稿，`profile candidates` 查看候选，`profile confirm` 确认跨书复用的规则。
+
+`quick write --creator-profile <id>@<scope>` 建书时会固定所选偏好的版本，续写与主编建议自动沿用。已有作品上显式指定的偏好只用于本轮写作，长期调整请使用 `project assets`。
 
 Canon 事实使用受控 `kind` 与 predicate namespace；`new_value` 是当前事实，正式 Proposal 修改已有事实必须携带匹配基线的 `old_value`。AI 提交工具允许省略旧值，由程序从任务冻结的 Revision 补齐；不变的事实通过 `confirm_canon` 按 ID 明确确认，不再要求模型重抄原文。显式提供的旧值仍须精确匹配，标点也不能改动。AI Writer 提交正文时仍须在同一个 Proposal 中提交各章 Canon Delta，用户导入投影同样依据基线补齐旧值。
 

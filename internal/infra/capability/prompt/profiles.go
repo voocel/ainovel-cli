@@ -56,6 +56,16 @@ const reviewFindingSchema = `{
 	"additionalProperties": false
 }`
 
+const editorResponsesSchema = `{
+	"type":"array",
+	"description":"仅收到 editor_feedback 后填写，按最近回执的 findings 顺序逐条作答。每项只填一种：new_quote 摘录修改后新增的连续原文，removed_quote 摘录已删除的旧原文，keep_reason 具体说明保留依据。只改 reason 或事实申报不算改正文。",
+	"items":{"type":"object","additionalProperties":false,"properties":{
+		"new_quote":{"type":"string"},
+		"removed_quote":{"type":"string"},
+		"keep_reason":{"type":"string"}
+	}}
+}`
+
 const verdictSubmitSchema = `{
 	"type": "object",
 	"properties": {
@@ -116,7 +126,7 @@ var builtinCapabilities = []CapabilityDefinition{
 	{
 		OperationKinds: []model.OperationKind{model.OperationRewriteChapter},
 		Worker: WorkerProfile{
-			ID: "writer.revise", Version: "1", ModelRole: "writer",
+			ID: "writer.revise", Version: "1", ModelRole: "reviser",
 			// 重写与新写共用写作标准，重写方法另成一段。
 			PromptSlots: []Slot{SlotWriterChapterDraft, SlotWriterRewrite}, Tools: writerTools(submission{prose: true, redeclare: true}),
 			StopCondition: "修订工作稿通过本地校验，并重申报本章全部既有事实（确认、更新或删除）后提交候选，或返回明确错误",
@@ -125,7 +135,7 @@ var builtinCapabilities = []CapabilityDefinition{
 	{
 		OperationKinds: []model.OperationKind{model.OperationReworkChapter},
 		Worker: WorkerProfile{
-			ID: "writer.rework", Version: "1", ModelRole: "writer",
+			ID: "writer.rework", Version: "1", ModelRole: "reviser",
 			// 返工与修订共用重写方法；只有返工能随正文改本章的章题、章纲与转折（D87、D92）。
 			PromptSlots: []Slot{SlotWriterChapterDraft, SlotWriterRewrite}, Tools: writerTools(submission{prose: true, redeclare: true, outline: true}),
 			StopCondition: "返工稿通过本地校验，并重申报本章全部既有事实（确认、更新或删除）与章题章纲后提交候选，或返回明确错误",
@@ -178,16 +188,16 @@ func BuiltinWorkerProfile(id string) (WorkerProfile, error) {
 func writerTools(can submission) []ToolSchema {
 	return []ToolSchema{
 		tool(ToolAuthorityRead, authorityReadDescription, StoryReadSchema),
-		tool(ToolWorkspaceRead, "读取工作稿的段落编号、正文和字数。新章从空稿开始。改稿已备好原文，先读再用 workspace_replace_block 局部修改。replace_range 给出只改一段时该段替换后的全文字数区间，优先写到区间中间。续跑保留已存草稿，按 changed_since 核对其后发生的修改。", `{"type":"object","properties":{},"additionalProperties":false}`),
+		tool(ToolWorkspaceRead, "读取工作稿的段落编号、正文和字数。新章从空稿开始。改稿已备好原文，先读再用 workspace_replace_block 局部修改。replace_range 给出只改一段时替换后该段的字数区间。超长时先按 adjust 改一段，收到新回执再决定下一步。续跑保留已存草稿，按 changed_since 核对其后发生的修改。", `{"type":"object","properties":{},"additionalProperties":false}`),
 		putChapterTool(),
-		tool(ToolWorkspaceReplaceBlock, "按 block_id 替换整段，text 为空串表示删除该段。局部修改可给 original，此时只替换唯一匹配的原文。超长时从 replace_range 选一段，按该段区间 [最少字数,最多字数] 重新概括整段，保留关键信息。不要重复原文。", `{"type":"object","properties":{"block_id":{"type":"string"},"original":{"type":"string","minLength":1},"text":`+proseTextSchema+`},"required":["block_id","text"],"additionalProperties":false}`),
+		tool(ToolWorkspaceReplaceBlock, "按 block_id 替换整段，text 为空串表示删除该段。局部修改可给 original，此时只替换唯一匹配的原文。局部压缩时从 replace_range 选一段，按该段区间 [最少字数,最多字数] 重新概括整段，保留关键信息。不要重复原文。", `{"type":"object","properties":{"block_id":{"type":"string"},"original":{"type":"string","minLength":1},"text":`+proseTextSchema+`},"required":["block_id","text"],"additionalProperties":false}`),
 		proposalTool(can),
 	}
 }
 
 // putChapterTool 只收正文：章的身份（哪一章、署名）由宿主按任务确定，标题在章节计划上。
 func putChapterTool() ToolSchema {
-	return tool(ToolWorkspacePutChapter, "写入本章工作稿，整篇覆盖。每个自然段单列一个 block，用不同 id，禁止整章塞进一个 block。回执 words 是实测正文字数，按 adjust 用 workspace_replace_block 增删段落再提交。", mustSchema(map[string]any{
+	return tool(ToolWorkspacePutChapter, `整篇覆盖工作稿。只传 {"chapter":{"blocks":[{"id":"p1","text":"第一段"},{"id":"p2","text":"第二段"}]}}。每个自然段一个对象，段号唯一。字数由宿主实测并返回，按 adjust 调整。`, mustSchema(map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"chapter": map[string]any{"type": "object", "properties": map[string]any{
@@ -346,7 +356,7 @@ func proposalTool(can submission) ToolSchema {
 	description := `把结果提交为候选，不直接修改作品。实体按名称、事实按主体+谓词定位：state/rule/foreshadow 的同一主体同一谓词就是同一事实，` +
 		`再次提交即更新；事件与关系按来源章区分，同一章里同一主体的同一谓词只记一条。`
 	if can.prose {
-		description += `正文由宿主取本章工作稿的当前版本装配。`
+		description += `正文由宿主取本章工作稿的当前版本装配。事实的来源章由宿主填写，facts 每项不要传 chapter。逐一核对事实主体，新人物在同次请求里声明，例如 "entities":[{"name":"小何","kind":"character"}]。提交报错时更正参数后重发。`
 	}
 	if can.prose || can.redeclare {
 		description += `写章或核验正文时，用 event.chapter_outcome 记下改变后续选择的结果。关键人物的认知变化用 event.knowledge_ 加话题短名（如 event.knowledge_key），同一人物同一话题沿用原谓词。以人物为主体，value 交代消息来源、内容和确信程度，包括误信、怀疑或推翻。只记正文有据的变化。`

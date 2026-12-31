@@ -14,8 +14,9 @@ import (
 // 模型名可能自带斜杠（OpenRouter），所以连接用 --connection 指定而不是斜杠语法。
 func runModel(_ context.Context, api *bootstrap.App, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		selections := make([]binding.Selection, 0, 4)
-		for _, role := range api.Models.Roles() {
+		roles := api.Models.Roles()
+		selections := make([]binding.Selection, 0, len(roles))
+		for _, role := range roles {
 			selections = append(selections, api.Models.Current(role))
 		}
 		return writeResult(stdout, selections, nil)
@@ -25,9 +26,9 @@ func runModel(_ context.Context, api *bootstrap.App, args []string, stdout, stde
 		return writeResult(stdout, api.Models.Choices(), nil)
 	case "use":
 		flags := newFlags("model use", stderr)
-		role := flags.String("role", "", "角色：architect、writer、editor 或 chief；留空是默认绑定")
+		role := flags.String("role", "", "角色：architect、writer、reviser、editor 或 chief；留空是默认绑定")
 		connection := flags.String("connection", "", "连接名；留空沿用当前连接")
-		inherit := flags.Bool("inherit", false, "清除该角色的覆盖，跟随默认")
+		inherit := flags.Bool("inherit", false, "清除角色覆盖，reviser 跟随 writer，其他角色跟随默认")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -57,7 +58,7 @@ func runModel(_ context.Context, api *bootstrap.App, args []string, stdout, stde
 		return writeResult(stdout, api.Models.Current(*role), nil)
 	case "effort":
 		flags := newFlags("model effort", stderr)
-		role := flags.String("role", "", "角色：architect、writer、editor 或 chief；留空是默认绑定")
+		role := flags.String("role", "", "角色：architect、writer、reviser、editor 或 chief；留空是默认绑定")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}

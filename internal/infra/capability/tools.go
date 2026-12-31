@@ -1,6 +1,7 @@
 package capability
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,30 +20,46 @@ import (
 func (r *Runtime) toolsFor(
 	operation model.Operation,
 	compiled prompt.Compiled,
+	check *submissionCheck,
 	submit func(model.Proposal) (model.Proposal, error),
 	submitVerdict func(model.ReviewVerdict) (model.ReviewVerdict, error),
 ) ([]agentcore.Tool, error) {
 	story := r.storyLoader(operation)
+	submitted := false
+	confirm := func(p model.Proposal) (model.Proposal, error) {
+		result, err := submit(p)
+		submitted = err == nil
+		return result, err
+	}
+	confirmVerdict := func(v model.ReviewVerdict) (model.ReviewVerdict, error) {
+		result, err := submitVerdict(v)
+		submitted = err == nil
+		return result, err
+	}
 	tools := make([]agentcore.Tool, 0, len(compiled.Tools))
 	for _, definition := range compiled.Tools {
 		var schema map[string]any
 		if err := json.Unmarshal(definition.InputSchema, &schema); err != nil {
 			return nil, fmt.Errorf("decode tool schema %q: %w", definition.Name, err)
 		}
-		execute, err := r.toolExecutor(operation, compiled.WorkerProfile, definition.Name, story, submit, submitVerdict)
+		execute, err := r.toolExecutor(operation, compiled.WorkerProfile, definition.Name, story, confirm, confirmVerdict, check)
 		if err != nil {
 			return nil, err
 		}
-		// 提交成功即收尾：结果先由循环落盘，不再请求模型。
-		terminate := definition.Name == prompt.ToolProposalSubmit || definition.Name == prompt.ToolVerdictSubmit
 		tools = append(tools, agentcore.Tool{
 			Name: definition.Name, Description: definition.Description, Schema: schema,
 			Run: func(ctx context.Context, args json.RawMessage) (agentcore.Result, error) {
+				submission := definition.Name == prompt.ToolVerdictSubmit || definition.Name == prompt.ToolProposalSubmit
+				if submission && check != nil && check.pending {
+					return agentcore.TextResult(`{"status":"feedback_pending","next":"本轮已有编辑意见，尚未提交。请读完反馈后再提交。"}`), nil
+				}
 				result, err := execute(ctx, args)
 				if err != nil {
 					return agentcore.Result{}, err
 				}
-				return agentcore.Result{Content: []litellm.Block{litellm.Text(string(result))}, Terminate: terminate}, nil
+				// 编辑建议仍要交回当前作者，只有实际提交才收尾。
+				done := submission && submitted
+				return agentcore.Result{Content: []litellm.Block{litellm.Text(string(result))}, Terminate: done}, nil
 			},
 		})
 	}
@@ -154,8 +171,9 @@ func (r *Runtime) toolExecutor(
 	story func(context.Context) (*narrative.Story, error),
 	submit func(model.Proposal) (model.Proposal, error),
 	submitVerdict func(model.ReviewVerdict) (model.ReviewVerdict, error),
+	check *submissionCheck,
 ) (toolFunc, error) {
-	execute, err := r.executor(operation, worker, name, story, submit, submitVerdict)
+	execute, err := r.executor(operation, worker, name, story, submit, submitVerdict, check)
 	if err != nil {
 		return nil, err
 	}
@@ -176,12 +194,17 @@ func (r *Runtime) executor(
 	story func(context.Context) (*narrative.Story, error),
 	submit func(model.Proposal) (model.Proposal, error),
 	submitVerdict func(model.ReviewVerdict) (model.ReviewVerdict, error),
+	check *submissionCheck,
 ) (toolFunc, error) {
+	ws := r.workspace
+	if check != nil && operation.Kind == model.OperationWriteChapter && check.revises() {
+		ws = ws.WithOriginal()
+	}
 	switch name {
 	case prompt.ToolAuthorityRead:
 		return func(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
 			var query narrative.Query
-			if err := decodeToolArgs(raw, &query); err != nil {
+			if err := DecodeToolArgs(raw, &query); err != nil {
 				return nil, err
 			}
 			base, err := story(ctx)
@@ -197,7 +220,7 @@ func (r *Runtime) executor(
 	case prompt.ToolWorkspaceRead:
 		return func(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
 			var args struct{}
-			if err := decodeToolArgs(raw, &args); err != nil {
+			if err := DecodeToolArgs(raw, &args); err != nil {
 				return nil, err
 			}
 			// 还没写的工作稿读回来就是空的，不是错：模型先读一眼再动笔很常见。
@@ -225,7 +248,7 @@ func (r *Runtime) executor(
 			var args struct {
 				Chapter narrative.ChapterDraft `json:"chapter"`
 			}
-			if err := decodeToolArgs(raw, &args); err != nil {
+			if err := DecodeToolArgs(raw, &args); err != nil {
 				return nil, err
 			}
 			input, err := model.DecodeTaskInput(operation.Kind, operation.Input)
@@ -241,7 +264,7 @@ func (r *Runtime) executor(
 			if err != nil {
 				return nil, err
 			}
-			artifact, err := r.workspace.PutChapter(ctx, operation.ID, workspace.Draft{Revision: operation.Snapshot.BaseRevision, Chapter: chapter}, operation.Attempt, r.now())
+			artifact, err := ws.PutChapter(ctx, operation.ID, workspace.Draft{Revision: operation.Snapshot.BaseRevision, Chapter: chapter}, operation.Attempt, r.now())
 			if err != nil {
 				return nil, err
 			}
@@ -254,13 +277,13 @@ func (r *Runtime) executor(
 				Original string  `json:"original,omitempty"`
 				Text     *string `json:"text"`
 			}
-			if err := decodeToolArgs(raw, &args); err != nil {
+			if err := DecodeToolArgs(raw, &args); err != nil {
 				return nil, err
 			}
 			if args.Text == nil {
 				return nil, fmt.Errorf("缺少要写入的 text: %w", model.ErrInvalid)
 			}
-			artifact, err := r.workspace.EditChapterBlock(ctx, operation.ID, args.BlockID, args.Original, *args.Text, operation.Attempt, r.now())
+			artifact, err := ws.EditChapterBlock(ctx, operation.ID, args.BlockID, args.Original, *args.Text, operation.Attempt, r.now())
 			if err != nil {
 				return nil, err
 			}
@@ -280,7 +303,7 @@ func (r *Runtime) executor(
 				Key     string          `json:"key"`
 				Content json.RawMessage `json:"content"`
 			}
-			if err := decodeToolArgs(raw, &args); err != nil {
+			if err := DecodeToolArgs(raw, &args); err != nil {
 				return nil, err
 			}
 			artifact, err := r.store.PutWorkspaceArtifact(ctx, model.WorkspaceArtifact{
@@ -298,7 +321,7 @@ func (r *Runtime) executor(
 				Key      string              `json:"key"`
 				Findings []narrative.Finding `json:"findings"`
 			}
-			if err := decodeToolArgs(raw, &args); err != nil {
+			if err := DecodeToolArgs(raw, &args); err != nil {
 				return nil, err
 			}
 			input, err := model.TaskInputAs[model.ReviewRangeInput](operation)
@@ -329,15 +352,20 @@ func (r *Runtime) executor(
 	case prompt.ToolProposalSubmit:
 		return func(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
 			var args struct {
-				Reason string `json:"reason"`
+				Reason    string                 `json:"reason"`
+				Responses []model.EditorResponse `json:"editor_responses"`
 				narrative.Submission
 			}
-			if err := decodeToolArgs(raw, &args); err != nil {
+			if err := DecodeToolArgs(raw, &args); err != nil {
 				return nil, err
 			}
-			drafts, err := r.chapterDrafts(ctx, operation)
+			draft, err := r.submissionDraft(ctx, operation)
 			if err != nil {
 				return nil, err
+			}
+			var drafts []model.ManuscriptChapter
+			if draft.Chapter.Number > 0 {
+				drafts = []model.ManuscriptChapter{draft.Chapter}
 			}
 			input, err := model.DecodeTaskInput(operation.Kind, operation.Input)
 			if err != nil {
@@ -352,19 +380,20 @@ func (r *Runtime) executor(
 			if err != nil {
 				return nil, err
 			}
-			patches, err := base.Avoiding(pending).Resolve(input, args.Submission, drafts)
+			resolved, err := base.Avoiding(pending).ResolveSubmission(input, args.Submission, drafts)
 			if err != nil {
 				return nil, err
 			}
 			// 正文的故事依赖由宿主按事实变化写入（D40）。
-			if patches, err = model.NormalizeSubmission(patches); err != nil {
+			resolved.Patches, err = model.NormalizeSubmission(resolved.Patches)
+			if err != nil {
 				return nil, err
 			}
 			proposal := model.Proposal{
 				ID: operation.ID + "-proposal", OperationID: operation.ID,
 				Target: operation.Target, BaseRevision: operation.Snapshot.BaseRevision,
 				Author: model.Author{Kind: model.AuthorAI, ID: worker},
-				Reason: args.Reason, Patches: patches,
+				Reason: args.Reason, Patches: resolved.Patches,
 				ApprovalState: model.ApprovalPending, CreatedAt: r.now(),
 			}
 			// 确定性校验（结构、事实、任务提交契约，D41/D63/D64）在工具边界当场反馈，收尾的
@@ -374,10 +403,19 @@ func (r *Runtime) executor(
 				return nil, err
 			}
 			if err := r.validator.Validate(ctx, proposal); err != nil {
-				if projected, applyErr := base.Apply(patches); applyErr == nil {
+				if projected, applyErr := base.Apply(resolved.Patches); applyErr == nil {
 					return nil, projected.Humanize(err)
 				}
 				return nil, err
+			}
+			if check != nil {
+				material, err := r.proposalMaterial(ctx, operation, base, input, resolved, draft, check)
+				if err != nil {
+					return nil, err
+				}
+				if feedback, err := r.checkSubmission(ctx, operation, check, base, material, args.Responses); err != nil || feedback != nil {
+					return feedback, err
+				}
 			}
 			if _, err := submit(proposal); err != nil {
 				return nil, err
@@ -390,9 +428,10 @@ func (r *Runtime) executor(
 		return func(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
 			var args struct {
 				ReviewKey string                   `json:"review_key"`
+				Responses []model.EditorResponse   `json:"editor_responses"`
 				Checks    []model.RequirementCheck `json:"checks"`
 			}
-			if err := decodeToolArgs(raw, &args); err != nil {
+			if err := DecodeToolArgs(raw, &args); err != nil {
 				return nil, err
 			}
 			// 宿主已知的事实由宿主盖入，不让模型复述再校验（D60）：Revision 与证据基线取自
@@ -420,6 +459,16 @@ func (r *Runtime) executor(
 			}
 			if err := base.VerifyQuotes(input, verdict.Checks); err != nil {
 				return nil, err
+			}
+			if check != nil {
+				chapters := base.Texts(input.ChapterIDs)
+				if len(chapters) != len(input.ChapterIDs) {
+					return nil, fmt.Errorf("审阅范围缺少正文: %w", model.ErrNotFound)
+				}
+				material := checkMaterial{Chapters: chapters, ReviewFindings: base.FindingViews(findings), reviewChecks: verdict.Checks}
+				if feedback, err := r.checkSubmission(ctx, operation, check, base, material, args.Responses); err != nil || feedback != nil {
+					return feedback, err
+				}
 			}
 			verdict, err = submitVerdict(verdict)
 			if err != nil {
@@ -449,17 +498,55 @@ func (r *Runtime) reviewFindings(ctx context.Context, operation model.Operation,
 		return nil, fmt.Errorf("workspace artifact %q is not a review record: %w", key, model.ErrInvalid)
 	}
 	var findings []model.ReviewFinding
-	if err := decodeToolArgs(artifact.Content, &findings); err != nil {
+	if err := DecodeToolArgs(artifact.Content, &findings); err != nil {
 		return nil, fmt.Errorf("decode review record %q: %w", key, err)
 	}
 	return findings, nil
 }
 
-func decodeToolArgs(raw json.RawMessage, target any) error {
+// DecodeToolArgs 在解码前检查每个对象。encoding/json 对重名字段取后值，会把前一段正文静默丢掉。
+func DecodeToolArgs(raw json.RawMessage, target any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := checkToolValue(decoder); err != nil {
+		return fmt.Errorf("decode tool arguments: %w", err)
+	}
 	if err := model.DecodeStrict(raw, target); err != nil {
 		return fmt.Errorf("decode tool arguments: %w", err)
 	}
 	return nil
+}
+
+func checkToolValue(decoder *json.Decoder) error {
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	if token != json.Delim('{') && token != json.Delim('[') {
+		return nil
+	}
+	seen := make(map[string]bool)
+	for decoder.More() {
+		if token == json.Delim('{') {
+			key, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			name, ok := key.(string)
+			if !ok {
+				return fmt.Errorf("字段名必须是字符串")
+			}
+			if seen[name] {
+				return fmt.Errorf("同一对象内重复字段 %q，前面的内容会丢失。请完整重发，数组的每一项分别用 {} 包裹", name)
+			}
+			seen[name] = true
+		}
+		if err := checkToolValue(decoder); err != nil {
+			return err
+		}
+	}
+	_, err = decoder.Token()
+	return err
 }
 
 type chapterProgress struct {
@@ -489,18 +576,16 @@ func progressOf(input model.TaskInput, chapter model.ManuscriptChapter) chapterP
 			target += (p.Max - p.Min) / 2
 		}
 		p.Adjust = fmt.Sprintf("目标 %d 字，补约 %d 字。选一段扩写具体行动，用 workspace_replace_block 一次补足，合规再提交", target, target-p.Words)
-	case p.Max > 0 && p.Words > p.Max:
-		target := p.Max
-		if p.Min > 0 {
-			target = p.Min + (p.Max-p.Min)/2
-		}
-		p.Adjust = fmt.Sprintf("目标 %d 字，删约 %d 字。按 block_words 选冗余段落，用 workspace_replace_block 直接重写成短段或传空串删除整段。保留关键情节，避免逐字试删，合规再提交", target, p.Words-target)
 	}
+	var longest string
 	if p.Adjust != "" || p.Max > 0 {
 		p.BlockWords = make(map[string]int, len(chapter.Blocks))
 		for _, b := range chapter.Blocks {
 			words := utf8.RuneCountInString(b.Text)
 			p.BlockWords[b.ID] = words
+			if words > p.BlockWords[longest] {
+				longest = b.ID
+			}
 			// 保持其他段落原样，反推这一整段替换后的可用字数。
 			other := p.Words - words
 			if p.Max > 0 && p.Max >= p.Min && other <= p.Max {
@@ -511,7 +596,32 @@ func progressOf(input model.TaskInput, chapter model.ManuscriptChapter) chapterP
 			}
 		}
 	}
+	if p.Max > 0 && p.Min <= p.Max && p.Words > p.Max {
+		p.suggestCut(longest)
+	}
 	return p
+}
+
+func (p *chapterProgress) suggestCut(longest string) {
+	target := p.Max
+	if p.Min > 0 {
+		target = p.Min + (p.Max-p.Min)/2
+	}
+	// 先削减最长段，最多建议缩到目标均长。下一次回执按实稿重新选段。
+	size := p.BlockWords[longest]
+	goal := size - (p.Words - target)
+	avg := target / len(p.BlockWords)
+	if goal > 0 && goal >= avg {
+		p.Adjust = fmt.Sprintf("用 workspace_replace_block 只改 %s，从 %d 字缩为约 %d 字。删减重复描述，保留具体时间、数字和转折。", longest, size, goal)
+		return
+	}
+	p.ReplaceRange = nil
+	goal = avg
+	if goal == 0 {
+		p.Adjust = fmt.Sprintf("目标 %d 字，现有段落数超过目标字数。请合并零碎段落，用 workspace_put_chapter 写回完整精简稿。", target)
+		return
+	}
+	p.Adjust = fmt.Sprintf("下一步用 workspace_replace_block 只改 %s，从 %d 字缩为约 %d 字，需减约 %d 字。把整段改写成一两句转述。保留原文的时间、数额、矛盾和段尾转折，删掉重复动作。不要照抄或只改标点。按新回执继续。", longest, size, goal, size-goal)
 }
 
 func chapterReceipt(artifact model.WorkspaceArtifact, input model.TaskInput, chapter model.ManuscriptChapter) (json.RawMessage, error) {

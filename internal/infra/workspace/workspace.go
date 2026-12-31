@@ -30,14 +30,22 @@ var ErrBlockNotFound = errors.New("workspace block not found")
 type Draft struct {
 	Revision model.Revision          `json:"revision"`
 	Chapter  model.ManuscriptChapter `json:"chapter"`
+	Original []model.ManuscriptBlock `json:"original,omitempty"`
 }
 
 type Service struct {
-	store *store.Store
+	store         *store.Store
+	trackOriginal bool
 }
 
 func New(authorityStore *store.Store) *Service {
 	return &Service{store: authorityStore}
+}
+
+// WithOriginal 仅为启用核对的新章保留首次编辑前的稿件，和工作稿一起落盘、续跑。
+func (s Service) WithOriginal() *Service {
+	s.trackOriginal = true
+	return &s
 }
 
 // PutChapter 整篇覆盖本任务的章节工作稿。
@@ -48,6 +56,12 @@ func (s *Service) PutChapter(ctx context.Context, operationID string, draft Draf
 	}
 	if err == nil && previous.Revision == draft.Revision && slices.Equal(previous.Chapter.Blocks, draft.Chapter.Blocks) {
 		return model.WorkspaceArtifact{}, fmt.Errorf("工作稿未发生变化，仍有 %d 字，请直接修改有问题的段落或提交现稿: %w", draft.Chapter.Runes(), model.ErrInvalid)
+	}
+	if s.trackOriginal && err == nil {
+		draft.Original = previous.Original
+		if draft.Original == nil || previous.Revision != draft.Revision {
+			draft.Original = previous.Chapter.Blocks
+		}
 	}
 	return s.put(ctx, operationID, draft, nil, attempt, updatedAt)
 }
@@ -89,9 +103,12 @@ func (s *Service) EditChapterBlock(ctx context.Context, operationID, blockID, or
 		}
 		text = strings.Replace(before, original, text, 1)
 	}
+	if s.trackOriginal && draft.Original == nil {
+		draft.Original = slices.Clone(draft.Chapter.Blocks)
+	}
 	switch {
 	case draft.Chapter.Blocks[index].Text == text:
-		return model.WorkspaceArtifact{}, fmt.Errorf("段落 %s 未发生变化，工作稿仍有 %d 字。请换一处增删，不要重发相同内容: %w", blockID, draft.Chapter.Runes(), model.ErrInvalid)
+		return model.WorkspaceArtifact{}, fmt.Errorf("段落 %s 未发生变化，工作稿仍有 %d 字。局部修改只传要改的原句到 original，text 传新句或空串删除。用 workspace_read 核对当前字数和修改建议: %w", blockID, draft.Chapter.Runes(), model.ErrInvalid)
 	case text == "":
 		draft.Chapter.Blocks = slices.Delete(draft.Chapter.Blocks, index, index+1)
 	default:

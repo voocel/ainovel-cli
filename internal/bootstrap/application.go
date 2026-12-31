@@ -110,7 +110,7 @@ func New(s *store.Store, options Options) *App {
 	if chiefModels == nil {
 		chiefModels = app.Models
 	}
-	app.Chief = chief.New(s, projects, decisions, app.Novels, runs, app.Workbench, prompts, chiefModels)
+	app.Chief = chief.New(s, projects, decisions, app.Novels, reviews, runs, app.Workbench, prompts, chiefModels)
 	if hub != nil {
 		tasks.SetActivitySink(hub)
 		app.Workbench.AttachActivityFeed(hub)

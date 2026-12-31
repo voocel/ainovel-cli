@@ -194,15 +194,7 @@ func (s *Compiler) pinnedAssets(ctx context.Context, target model.AuthorityTarge
 	if err != nil || len(assets) == 0 {
 		return nil, nil, err
 	}
-	var packs []resource.PackRef
-	for _, ref := range assets[0].Packs {
-		packs = append(packs, resource.PackRef{ID: ref.ID, Revision: ref.Revision})
-	}
-	var profiles []resource.CreatorProfileRef
-	for _, ref := range assets[0].CreatorProfiles {
-		profiles = append(profiles, resource.CreatorProfileRef{ID: ref.ID, Scope: ref.Scope, Revision: ref.Revision})
-	}
-	return packs, profiles, nil
+	return assets[0].Packs, assets[0].CreatorProfiles, nil
 }
 
 // loadAssets 按引用读出 Pack 与 Creator Profile 的内容。

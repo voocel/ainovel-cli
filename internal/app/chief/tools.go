@@ -15,6 +15,7 @@ import (
 	"github.com/voocel/ainovel-cli/internal/app/workbench"
 	"github.com/voocel/ainovel-cli/internal/domain/model"
 	"github.com/voocel/ainovel-cli/internal/domain/narrative"
+	"github.com/voocel/ainovel-cli/internal/infra/capability"
 	"github.com/voocel/ainovel-cli/internal/infra/capability/prompt"
 )
 
@@ -50,7 +51,7 @@ func define[A any](name, description, schema string, run func(ctx context.Contex
 		schema: prompt.ToolSchema{Name: name, Description: description, InputSchema: json.RawMessage(schema)},
 		run: func(ctx context.Context, raw json.RawMessage) (string, error) {
 			var args A
-			if err := model.DecodeStrict(raw, &args); err != nil {
+			if err := capability.DecodeToolArgs(raw, &args); err != nil {
 				return "", fmt.Errorf("参数不合法：%w", err)
 			}
 			return run(ctx, args)

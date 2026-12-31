@@ -117,6 +117,18 @@ func TestRoleOverridesFollowDefaultUntilSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	writer := binder.bindings.Roles["writer"]
+	if got := binder.bindings.For("reviser"); got.Digest != writer.Digest {
+		t.Fatal("未配置改稿模型时应使用写手绑定")
+	}
+	if err := service.Use("reviser", "deepseek", "deepseek-chat"); err != nil {
+		t.Fatal(err)
+	}
+	if binder.bindings.For("reviser").Model != "deepseek-chat" || binder.bindings.For("writer").Digest != writer.Digest {
+		t.Fatal("改稿绑定应独立生效")
+	}
+	if err := service.Use("reviser", "", ""); err != nil {
+		t.Fatal(err)
+	}
 	if writer.Provider != "openai" || writer.Model != "gpt-5" || writer.Thinking != "low" || binder.bindings.Default.Model != "deepseek-chat" {
 		t.Fatalf("writer binding = %+v default = %+v", writer, binder.bindings.Default)
 	}
@@ -134,6 +146,11 @@ func TestRoleOverridesFollowDefaultUntilSet(t *testing.T) {
 	}
 	if _, ok := binder.bindings.Roles["writer"]; ok || !service.Current("writer").Inherited {
 		t.Fatal("clearing a role must drop its binding")
+	}
+	current := service.Current("reviser")
+	if actual := binder.bindings.For("reviser"); actual.Digest != binder.bindings.Default.Digest ||
+		current.InheritedFrom != "writer" || current.Model != actual.Model || current.Thinking != actual.Thinking {
+		t.Fatalf("移除写手覆盖后，改稿显示与实际绑定应同时回到全局默认: %+v", current)
 	}
 	if err := service.Use("narrator", "proxy", "gpt-5"); err == nil {
 		t.Fatal("unknown role accepted")

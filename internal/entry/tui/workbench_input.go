@@ -29,7 +29,7 @@ const benchHelp = `创作控制台
 /view                     全屏查看选中章（或全书）的完整依据
 /pack [install|use|clear] 查看、安装、按顺序启用或清空本书创作包
 /export <路径>            导出已确认正文（.txt 或 .epub）
-/model [角色]             切换连接 / 模型 / 思考强度（角色：architect、writer、editor、chief）
+/model [角色]             切换模型与思考强度（architect、writer、reviser、editor、chief）
 /diag                     查看诊断
 /<章号或标题> · /next     跳章或搜索、下一个匹配
 /help                     本页

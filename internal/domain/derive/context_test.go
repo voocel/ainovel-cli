@@ -254,7 +254,7 @@ func TestModelViewRendersStoryLanguage(t *testing.T) {
 	if chapters := view.Context.Chapters; len(chapters) != 2 || chapters[1].Chapter != 2 || chapters[1].Text != "荒村正文\n夜话" {
 		t.Fatalf("chapters = %#v", chapters)
 	}
-	if string(view.Task) != `{"chapter":2,"chapter_facts":[],"findings":["底线改变"]}` {
+	if string(view.Task) != `{"chapter":2,"current_plan":{"chapter":2,"title":"第二章","summary":"夜宿荒村","turn":"转折","written":true},"chapter_facts":[],"findings":["底线改变"]}` {
 		t.Fatalf("task = %s", view.Task)
 	}
 	if len(view.Ownership) != 1 || view.Ownership[0].Target != "第 1 章《第一章》的正文" {
@@ -378,7 +378,7 @@ func TestContextKeyIsCanonicalAndBoundToKindAndVersion(t *testing.T) {
 	if base == key(model.OperationRewriteChapter, `{"chapter_plan_id":"c","directives":[]}`) {
 		t.Fatal("operation kind is not part of the context key")
 	}
-	if ViewKind != "model_view.v10" {
+	if ViewKind != "model_view.v12" {
 		t.Fatalf("schema version = %q", ViewKind)
 	}
 	for name, invalid := range map[string]struct {

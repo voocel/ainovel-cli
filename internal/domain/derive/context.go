@@ -16,7 +16,7 @@ import (
 
 // ViewKind 是模型视图的显式 schema 版本：视图结构或故事语言渲染演进时必须升版，
 // 旧 Execution Profile 仍按其记录的版本解释，不做静默兼容。
-const ViewKind = "model_view.v10" // v10：共享时序，改稿事实的来源章由任务确定。
+const ViewKind = "model_view.v12" // 写作任务单列目标章纲，并区分本章和后文的约定。
 
 // contextPolicy 是有界装配参数（§6.5）。它进入 ViewKey，改参数即换缓存键。
 type contextPolicy struct {

@@ -339,9 +339,12 @@ func TestProjectAssetsAndOverlayAutoAssembleIntoOperations(t *testing.T) {
 	}
 	if err := os.WriteFile(filepath.Join(packDir, "pack.jsonc"), []byte(`{
 		"id":"my-style","version":"1","name":"我的文风",
-		"prompts":{"writer.chapter_draft":"prompts/chapter.md"},
+		"prompts":{"writer.chapter_draft":"prompts/chapter.md","chief.converse":"prompts/chief.md"},
 	}`), 0o644); err != nil {
 		t.Fatalf("write manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(packDir, "prompts", "chief.md"), []byte("优先核对人物动机"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	promptPath := filepath.Join(packDir, "prompts", "chapter.md")
 	if err := os.WriteFile(promptPath, []byte("多用短句"), 0o644); err != nil {
@@ -420,6 +423,17 @@ func TestProjectAssetsAndOverlayAutoAssembleIntoOperations(t *testing.T) {
 	}
 	if strings.Contains(pinnedPrompt, "多用留白和潜台词") {
 		t.Fatalf("pinned pack reference floated to the upgraded version: %q", pinnedPrompt)
+	}
+	// 切包后仍能按正文版本分析旧稿，主编与写手的槽位不能串用。
+	before, err := service.Prompts.CompileChiefAdvice(ctx, "book-assets", operation.Snapshot.BaseRevision)
+	if err != nil || len(before.Tools) != 0 || !strings.Contains(before.System, "优先核对人物动机") ||
+		!strings.Contains(before.System, "用动作与潜台词表达情绪") || strings.Contains(before.System, "多用短句") {
+		t.Fatalf("旧稿主编规则不符: %+v %v", before, err)
+	}
+	after, err := service.Prompts.CompileChiefAdvice(ctx, "book-assets", cleared.Revision)
+	if err != nil || after.Digest == before.Digest || strings.Contains(after.System, "优先核对人物动机") ||
+		!strings.Contains(after.System, "用动作与潜台词表达情绪") {
+		t.Fatalf("移除 Pack 后应只保留用户偏好: %+v %v", after, err)
 	}
 }
 

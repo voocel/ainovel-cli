@@ -118,6 +118,11 @@ func (s *Application) quickRun(ctx context.Context, command QuickWriteCommand) (
 		}
 		command.Packs = pinned
 	}
+	profiles, err := resource.PinCreatorProfiles(ctx, s.store, command.CreatorProfiles)
+	if err != nil {
+		return command, model.CreationRun{}, err
+	}
+	command.CreatorProfiles = profiles
 	project, err := s.ensureQuickProject(ctx, command)
 	if err != nil {
 		return command, model.CreationRun{}, err
@@ -225,12 +230,13 @@ func (s *Application) ensureQuickProject(ctx context.Context, command QuickWrite
 			return projectdoc.Snapshot{}, err
 		}
 		return s.projects.CreateProject(ctx, projectdoc.CreateProjectCommand{
-			ProjectID: command.ProjectID,
-			ChangeID:  quickID(command.ProjectID, "create"),
-			UserID:    command.UserID,
-			Reason:    "一句话创建作品",
-			Draft:     draft,
-			CreatedAt: command.CreatedAt,
+			ProjectID:      command.ProjectID,
+			ChangeID:       quickID(command.ProjectID, "create"),
+			UserID:         command.UserID,
+			Reason:         "一句话创建作品",
+			Draft:          draft,
+			PinnedProfiles: command.CreatorProfiles,
+			CreatedAt:      command.CreatedAt,
 		})
 	}
 	if err != nil {

@@ -29,7 +29,7 @@ func runQuick(ctx context.Context, api *bootstrap.App, args []string, stdout, st
 	var packIDs, profileRefs stringValues
 	preset := flags.String("preset", "", presetHelp)
 	flags.Var(&packIDs, "pack", "按顺序启用 Pack id 或 id@revision，可重复")
-	flags.Var(&profileRefs, "creator-profile", "启用 id@scope Creator Profile；可重复")
+	flags.Var(&profileRefs, "creator-profile", "启用 id@scope 偏好，可重复。新书固定所选版本，已有作品仅本轮使用")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}

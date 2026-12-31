@@ -2,9 +2,12 @@ package tui
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/voocel/ainovel-cli/internal/app/binding"
 	"github.com/voocel/ainovel-cli/internal/app/workbench"
 	domainmodel "github.com/voocel/ainovel-cli/internal/domain/model"
 )
@@ -329,7 +332,19 @@ func (m model) crewCard(width int) []string {
 	}
 	lines := []string{"", railRule(benchTheme.Muted.Render("创作团队"), benchTheme.Muted.Render(note), width)}
 	for _, role := range m.api.Models.Roles()[1:] {
+		if _, used := usage.Roles[role]; !used && binding.ParentRole(role) != "" && m.api.Models.Current(role).Inherited {
+			continue
+		}
 		lines = append(lines, m.crewLines(role, width)...)
+	}
+	for _, name := range slices.Sorted(maps.Keys(usage.Checks)) {
+		spent := usage.Checks[name]
+		price := ""
+		if spent.Cost > 0 {
+			price = formatCost(spent.Cost)
+		}
+		lines = append(lines, benchTheme.Text.Render("  独立核对 ")+benchTheme.Muted.Render(name),
+			alignRight("  "+benchTheme.Muted.Render(tokensLine(spent)), benchTheme.Muted.Render(price), width))
 	}
 	return append(lines, benchTheme.Muted.Render("合计 "+tokensLine(usage.Total)))
 }

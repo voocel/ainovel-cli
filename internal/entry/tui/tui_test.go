@@ -987,7 +987,9 @@ func TestWorkbenchActivityFeedRendersAndUnsubscribes(t *testing.T) {
 		t.Fatalf("raw tool name leaked into view:\n%s", view)
 	}
 	// 下一轮请求已发出、尚无增量：现场显示等待中；唤醒记下收到活动的时刻，现场的光据此走快。
-	heard := m.bench.pulse.heard
+	// 连续两次唤醒可能落在同一系统时钟刻度，先把上次活动设在过去。
+	heard := time.Now().Add(-time.Second)
+	m.bench.pulse.heard = heard
 	publish(activity.TurnStart, nil)
 	updated, _ = m.Update(activityMsg{gen: m.bench.gen, open: true})
 	m = updated.(model)

@@ -14,6 +14,7 @@ import (
 	"github.com/voocel/ainovel-cli/internal/app/decision"
 	novelapp "github.com/voocel/ainovel-cli/internal/app/novel"
 	projectdoc "github.com/voocel/ainovel-cli/internal/app/project"
+	"github.com/voocel/ainovel-cli/internal/app/resource"
 	"github.com/voocel/ainovel-cli/internal/domain/model"
 	"github.com/voocel/ainovel-cli/internal/infra/capability/prompt"
 	"github.com/voocel/ainovel-cli/internal/infra/store"
@@ -25,9 +26,15 @@ func TestQuickWriteUsesSamePersistentOperationPipelineAndResumesIdempotently(t *
 	executor := &scriptedQuickExecutor{now: testTime(), authorityStore: authorityStore}
 	api := newTestAppWithExecutor(authorityStore, executor)
 	api.now = testTime
+	if _, err := api.Resources.SaveCreatorProfile(ctx, "save", "user-1", "保存偏好", model.CreatorProfile{
+		ID: "user-1", Scope: "global", ExplicitRules: []string{"用动作表达情绪"},
+	}, testTime()); err != nil {
+		t.Fatal(err)
+	}
 	command := novelapp.QuickWriteCommand{
 		ProjectID: "quick-book", UserID: "user-1", Premise: "一个失忆的邮差替亡者送完最后一封信",
-		Chapters: 3, WorkerID: "quick-worker", LeaseDuration: time.Minute, CreatedAt: testTime(),
+		CreatorProfiles: []resource.CreatorProfileRef{{ID: "user-1", Scope: "global"}},
+		Chapters:        3, WorkerID: "quick-worker", LeaseDuration: time.Minute, CreatedAt: testTime(),
 	}
 	result, err := api.Novels.QuickWrite(ctx, command)
 	if err != nil {
@@ -43,6 +50,10 @@ func TestQuickWriteUsesSamePersistentOperationPipelineAndResumesIdempotently(t *
 	if len(project.Manuscript) != 3 {
 		t.Fatalf("manuscript chapters = %d, want 3", len(project.Manuscript))
 	}
+	if project.Assets == nil || len(project.Assets.CreatorProfiles) != 1 || project.Assets.CreatorProfiles[0].Revision != 1 {
+		t.Fatalf("建书应固定用户偏好: %+v", project.Assets)
+	}
+	command.CreatorProfiles = nil
 	payload, err := json.Marshal(result)
 	if err != nil {
 		t.Fatalf("encode result: %v", err)
@@ -78,6 +89,9 @@ func TestQuickWriteManualApprovalWaitsForUserAndResumes(t *testing.T) {
 	if result.RunID != "run:manual-book:1" || result.RunState != model.RunWaitingUser ||
 		result.WaitingOperationID != planID(result.RunID, command.Chapters) || executor.calls != 1 {
 		t.Fatalf("result = %#v, executor calls = %d", result, executor.calls)
+	}
+	if status, err := api.Chief.Advise(ctx, result.RunID); err != nil || status.Reason != result.RunReason || status.Advice != nil || status.Usage != nil {
+		t.Fatalf("等待审批应直接返回状态，不需要模型: %+v, %v", status, err)
 	}
 	payload, err := json.Marshal(result)
 	if err != nil {
@@ -811,8 +825,17 @@ func TestQuickWriteUnmetRequirementWaitsAndReworkResumes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if held, err := api.Reviews.RepairHold(ctx, project, run); err != nil || held != "chapter-chapter-plan-2" {
-		t.Fatalf("repair hold = %q, %v", held, err)
+	held, err := api.Reviews.RepairHold(ctx, project, run)
+	if err != nil || held == nil || held.Chapter.ID != "chapter-chapter-plan-2" ||
+		held.Plan.ID != held.Chapter.PlanNodeID || len(held.Findings) == 0 || !slices.ContainsFunc(held.Requirements, func(r novelapp.ChapterRequirement) bool { return r.Text == "每章结尾留钩子" }) {
+		t.Fatalf("repair hold = %+v, %v", held, err)
+	}
+	snap, err := api.Workbench.WorkbenchSnapshot(ctx, project.ID)
+	if err != nil || snap.Decision == nil || snap.Decision.Held != held.Chapter.ID {
+		t.Fatalf("工作台与返工判断不一致: %+v, %v", snap.Decision, err)
+	}
+	if _, err := api.Chief.Advise(ctx, run.ID); err == nil || !strings.Contains(err.Error(), "主编模型") {
+		t.Fatalf("改稿用尽后请求建议应明确提示未配置主编模型: %v", err)
 	}
 	resume := command
 	resume.CreatedAt = testTime().Add(time.Hour)

@@ -153,7 +153,8 @@ func pendingDecision(snap workbench.WorkbenchSnapshot) string {
 	case decision == nil:
 		return ""
 	case decision.Held != "":
-		return oneLine(decision.Reason, 120) + "。用户按 y 接受现状；要改就问清楚怎么改，用 note_requirement 记下并设 rework，再 resume_creation"
+		return oneLine(decision.Reason, 120) + "。用户问哪里卡住或怎么改时，用 book_read、book_reviews 和 book_requirements 核对正文、章纲、审阅与要求，引用原文给出建议，先等用户选择。" +
+			"用户按 y 接受现状。明确要求修改后，用 note_requirement 记下并设 rework，再 resume_creation"
 	case decision.HasProposal:
 		return oneLine(decision.Reason, 120) + "。稿件用 book_draft 看；用户按 y 通过，不满意就说理由，用 reject_draft 退回"
 	default:

@@ -141,3 +141,17 @@ func TestDiagnosticEventDisplayBounded(t *testing.T) {
 		t.Fatal("waiting was presented as a fault")
 	}
 }
+
+func TestDiagnosticCheckDetails(t *testing.T) {
+	entry := diag.TranscriptEntry{Kind: domainmodel.TranscriptJudgment, Text: `{"stage":"range.review","model":"editor","provider":"test","checks":[{"check":"arc/voice","name":"语气","version":"2","revision":3,"matched_chapters":[10]}],"usage":{"input":120,"cost":0.02},"advice":{"findings":[{"check":"arc/voice","chapter":9,"quote":"原话","note":"核对口吻"}]}}`}
+	text := diagnosticEntry(entry)
+	for _, want := range []string{"语气", "[10]", "1 条意见", "test/editor", "$0.02", "arc/voice", "第 9 章", "原话", "核对口吻"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("缺少 %q: %s", want, text)
+		}
+	}
+	entry.Text = `{"stage":"editor_feedback","advice":{"findings":[{"check":"test/choice","chapter":1,"quote":"旧句","note":"检查"}]},"editor_responses":[{"new_quote":"补写的动作"}]}`
+	if text := diagnosticEntry(entry); !strings.Contains(text, "新增引文 · 「补写的动作」") || !strings.Contains(text, "1 条有修改证据") {
+		t.Fatal(text)
+	}
+}

@@ -44,6 +44,11 @@ var toolActivityLabels = map[string]string{
 	"proposal_submit":         "提交候选稿",
 	"verdict_submit":          "给出审阅结论",
 	"semantic_compliance":     "核对语义合规",
+	"editor_feedback":         "核实编辑反馈",
+	"plan.submit":             "核对章纲",
+	"chapter.submit":          "核对本章",
+	"chapter.revise":          "核对改稿",
+	"range.review":            "核对审阅范围",
 }
 
 func toolActivityLabel(tool string) string {

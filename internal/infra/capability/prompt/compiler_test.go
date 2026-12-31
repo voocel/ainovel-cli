@@ -34,6 +34,37 @@ func TestCompileIsDeterministicAcrossUnorderedInputs(t *testing.T) {
 	}
 }
 
+func TestSubmissionCheckFollowsPackAndWorker(t *testing.T) {
+	req := testCompileRequest(t)
+	plain, err := Compile(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Packs[0].Manifest.Checks = []model.PackCheck{{ID: "plan", At: model.CheckPlan, Inputs: []string{"changed_plans"}, Prompt: "检查章纲"}}
+	for worker, want := range map[string]bool{"architect.design": true, "writer.compose": false, "editor.review": false} {
+		preview, err := PackStack(req.Packs).Preview(worker)
+		if err != nil || (len(preview.Checks) > 0) != want {
+			t.Fatalf("%s preview: %+v %v", worker, preview, err)
+		}
+	}
+	req.Packs[0].Manifest.Checks = append(req.Packs[0].Manifest.Checks, model.PackCheck{ID: "voice", At: model.CheckChapter, Inputs: []string{"chapter"}, Prompt: "检查语气"})
+	checked, err := Compile(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasResponses := func(t ToolSchema) bool {
+		return t.Name == ToolProposalSubmit && strings.Contains(string(t.InputSchema), "editor_responses")
+	}
+	if slices.ContainsFunc(plain.Tools, hasResponses) || !slices.ContainsFunc(checked.Tools, hasResponses) {
+		t.Fatal("仅开启独立核对时才需要反馈参数")
+	}
+	req.Packs[0].Manifest.Checks = nil
+	again, err := Compile(req)
+	if err != nil || checked.ToolSchemaDigest == plain.ToolSchemaDigest || plain.ProfileDigest != again.ProfileDigest {
+		t.Fatalf("装卸核对包应只改变启用时的执行配置: %v", err)
+	}
+}
+
 func TestPackReferencesRemainData(t *testing.T) {
 	request := testCompileRequest(t)
 	request.Packs[0].Manifest.References = []string{"danger.txt"}

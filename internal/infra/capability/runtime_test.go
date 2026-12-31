@@ -75,6 +75,14 @@ func TestRuntimeToolsRespectAuthoritySnapshotAndWorkspaceBoundary(t *testing.T) 
 
 	// 章的身份由宿主按任务确定，回执带实际字数。
 	putChapter := testTool(t, runtime, operation, "writer.compose@1", prompt.ToolWorkspacePutChapter, nil)
+	for _, raw := range []string{
+		`{"chapter":{"blocks":[{"id":"p1","text":"她接过工单。","id":"p2","text":"她转身去找签字人。"}]}}`,
+		`{"chapter":{"blocks":[{"id":"p1","text":"她接过工单。","t\u0065xt":"她转身去找签字人。"}]}}`,
+	} {
+		if _, err := putChapter(ctx, json.RawMessage(raw)); err == nil || !strings.Contains(err.Error(), "重复字段") {
+			t.Fatalf("未识别会覆盖正文的参数: %v", err)
+		}
+	}
 	receipt, err := putChapter(ctx, json.RawMessage(`{"chapter":{"blocks":[{"id":"p-1","text":"他抵达山门……"}]}}`))
 	if err != nil || string(receipt) != `{"key":"chapter","version":1,"words":7}` {
 		t.Fatalf("put chapter = %s, %v", receipt, err)
@@ -169,7 +177,7 @@ func TestRuntimeToolsRespectAuthoritySnapshotAndWorkspaceBoundary(t *testing.T) 
 // testTool 构造单个工具，故事按任务冻结基线加载。
 func testTool(t *testing.T, runtime *Runtime, operation domainmodel.Operation, worker, name string, submit func(domainmodel.Proposal) (domainmodel.Proposal, error)) toolFunc {
 	t.Helper()
-	execute, err := runtime.toolExecutor(operation, worker, name, runtime.storyLoader(operation), submit, nil)
+	execute, err := runtime.toolExecutor(operation, worker, name, runtime.storyLoader(operation), submit, nil, nil)
 	if err != nil {
 		t.Fatalf("build %s: %v", name, err)
 	}
@@ -182,7 +190,7 @@ func TestBuiltinCapabilityToolsHaveRuntimeImplementations(t *testing.T) {
 	for _, definition := range definitions {
 		operation := domainmodel.Operation{Kind: definition.OperationKinds[0]}
 		compiled := prompt.Compiled{WorkerProfile: definition.Worker.ID + "@" + definition.Worker.Version, Tools: definition.Worker.Tools}
-		if _, err := runtime.toolsFor(operation, compiled, func(proposal domainmodel.Proposal) (domainmodel.Proposal, error) {
+		if _, err := runtime.toolsFor(operation, compiled, nil, func(proposal domainmodel.Proposal) (domainmodel.Proposal, error) {
 			return proposal, nil
 		}, func(verdict domainmodel.ReviewVerdict) (domainmodel.ReviewVerdict, error) {
 			return verdict, nil
@@ -334,7 +342,7 @@ func TestRestoreKeepsFailedTurnsAndExecutionFailures(t *testing.T) {
 			{Sequence: 8, Attempt: 1, Kind: domainmodel.TranscriptJudgment, Payload: json.RawMessage(`{"model":"judge"}`)},
 		},
 	}}
-	messages, lastFailure, err := runtime.restoreMessages(context.Background(), domainmodel.Operation{ID: "op", Attempt: 4})
+	messages, lastFailure, err := runtime.restoreMessages(context.Background(), domainmodel.Operation{ID: "op", Attempt: 4}, nil)
 	if err != nil || len(messages) != 2 || messages[1].Stop != agentcore.StopError || lastFailure != "提交被拒：章节字数不足" {
 		t.Fatalf("restore = %d messages, failure %q, err = %v", len(messages), lastFailure, err)
 	}
@@ -844,7 +852,7 @@ func TestRuntimeSemanticComplianceUsesIndependentStructuredCall(t *testing.T) {
 	if err != nil || len(transcript) != 1 || transcript[0].Kind != domainmodel.TranscriptJudgment {
 		t.Fatalf("transcript = %#v, %v", transcript, err)
 	}
-	var checked semanticJudgment
+	var checked domainmodel.SemanticJudgment
 	if err := json.Unmarshal(transcript[0].Payload, &checked); err != nil || checked.Model == "" || checked.Report == nil || checked.Report.Status != domainmodel.SemanticCompliancePass {
 		t.Fatalf("judgment lacks its model or report: %s", transcript[0].Payload)
 	}
@@ -994,6 +1002,19 @@ func TestRevisionShowsReplacementRange(t *testing.T) {
 	if p := progressOf(task, chapter); len(p.ReplaceRange) != 1 || p.ReplaceRange["body"] != [2]int{330, 430} {
 		t.Fatalf("只改结尾无法满足总字数 %+v", p)
 	}
+	task.Directives[0].Constraints.TargetWords = 450
+	chapter.Blocks = nil
+	for i, size := range []int{124, 153, 121, 108, 137} {
+		chapter.Blocks = append(chapter.Blocks, domainmodel.ManuscriptBlock{ID: fmt.Sprint(i), Text: strings.Repeat("字", size)})
+	}
+	p := progressOf(task, chapter)
+	if len(p.ReplaceRange) != 0 || !strings.Contains(p.Adjust, "只改 1，从 153 字缩为约 90 字") {
+		t.Fatalf("避免建议删光关键对话 %+v", p)
+	}
+	chapter.Blocks[1].Text = strings.Repeat("字", 90)
+	if p := progressOf(task, chapter); !strings.Contains(p.Adjust, "只改 4，从 137 字缩为约 90 字") {
+		t.Fatalf("应按实际回执转向另一段 %+v", p)
+	}
 }
 
 func TestRuntimePlanSubmissionEnforcesLengthBound(t *testing.T) {
@@ -1077,11 +1098,11 @@ func seedRuntimeProfile(
 	projectID string,
 	worker prompt.WorkerProfile,
 	task json.RawMessage,
-	base domainmodel.Revision,
+	base domainmodel.Revision, packs ...prompt.VersionedPack,
 ) string {
 	t.Helper()
 	compiled, err := prompt.NewRegistry(authorityStore).Reload(ctx, prompt.CompileRequest{
-		ProjectID: projectID, Worker: worker, Ownership: json.RawMessage(`[]`),
+		ProjectID: projectID, Worker: worker, Packs: packs, Ownership: json.RawMessage(`[]`),
 		Intent: domainmodel.Intent{Premise: "测试作品"}, StoryContext: json.RawMessage(`{"revision":` + fmt.Sprint(base) + `}`),
 		Task: task, BaseRevision: base, ProjectOverlayRevision: base,
 	}, time.Date(2026, 8, 18, 11, 0, 0, 0, time.UTC))

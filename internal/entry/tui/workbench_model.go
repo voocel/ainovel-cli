@@ -6,10 +6,11 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/voocel/ainovel-cli/internal/app/binding"
 )
 
 // thinkingLabel 是思考强度档位的显示名：档位就用各家通用的英文名，空档位是 auto（沿用模型
-// 默认）；角色的 inherit 与连接栏的“跟随默认”同义。
+// 默认）。角色单独选模型时，inherit 表示沿用全局强度。
 func thinkingLabel(level string) string {
 	switch level {
 	case "":
@@ -70,7 +71,11 @@ type modelPanel struct {
 }
 
 // roleNames 是模型角色的名字，与配置键同词；有哪些角色、按什么顺序以 Models.Roles 为准。
-var roleNames = map[string]string{"": "默认", "architect": "Architect", "writer": "Writer", "editor": "Editor", "chief": "Chief"}
+var roleNames = map[string]string{"": "默认", "architect": "Architect", "writer": "Writer", "reviser": "Reviser", "editor": "Editor", "chief": "Chief"}
+
+func followLabel(role string) string {
+	return "跟随" + roleNames[binding.ParentRole(role)]
+}
 
 func (p *modelPanel) role() string       { return p.roles[p.roleIdx] }
 func (p *modelPanel) connection() string { return pick(p.connections, p.connIdx) }
@@ -98,7 +103,7 @@ func indexOf[T comparable](items []T, want T) int {
 	return 0
 }
 
-// openModelPanel 打开面板；role 预选角色（architect / writer / editor），空是默认。
+// openModelPanel 打开面板，role 预选角色，空是默认。
 func (m model) openModelPanel(role string) (tea.Model, tea.Cmd) {
 	panel := &modelPanel{roles: m.api.Models.Roles()}
 	if role != "" && indexOf(panel.roles, role) == 0 {
@@ -229,7 +234,7 @@ func (m model) applyModelPanel(p *modelPanel) model {
 	}
 	target := current.Connection + "/" + current.Model
 	if current.Inherited {
-		target = "跟随默认（" + target + "）"
+		target = followLabel(role) + "（" + target + "）"
 	}
 	m.bench.notice = fmt.Sprintf("已切换：%s → %s · 思考 %s · %s", roleNames[role], target, thinkingLabel(current.Thinking), when)
 	m.bench.addEcho(fmt.Sprintf("你把%s换成 %s · 思考 %s", roleNames[role], target, thinkingLabel(current.Thinking)))
@@ -243,7 +248,8 @@ func (m model) modelPanelRows() (string, []string) {
 	var lines []string
 	values := [panelFieldCount]string{roleNames[p.role()], p.connection(), p.model(), thinkingLabel(p.level())}
 	if p.role() != "" && p.connection() == followDefault {
-		values[panelConnection], values[panelModel] = "跟随默认", "跟随默认"
+		label := followLabel(p.role())
+		values[panelConnection], values[panelModel], values[panelThinking] = label, label, label
 	}
 	if values[panelModel] == "" {
 		values[panelModel] = "（无已保存模型）"

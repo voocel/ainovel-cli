@@ -20,6 +20,7 @@ type FileManifest struct {
 	ID         string            `json:"id"`
 	Version    string            `json:"version"`
 	Name       string            `json:"name"`
+	Checks     []model.PackCheck `json:"checks,omitempty"`
 	Prompts    map[string]string `json:"prompts,omitempty"`
 	Rules      []string          `json:"rules,omitempty"`
 	References []string          `json:"references,omitempty"`
@@ -107,6 +108,14 @@ func load(read func(relative string) ([]byte, error)) (Loaded, error) {
 			Evals:          append([]string(nil), manifest.Evals...),
 			EvalData:       make(map[string]string, len(manifest.Evals)),
 		},
+	}
+	for _, c := range manifest.Checks {
+		content, err := read(c.Prompt)
+		if err != nil {
+			return Loaded{}, fmt.Errorf("load check %q: %w", c.ID, err)
+		}
+		c.Prompt = string(content)
+		loaded.Manifest.Checks = append(loaded.Manifest.Checks, c)
 	}
 	for slot, assetPath := range manifest.Prompts {
 		if strings.TrimSpace(slot) == "" {
@@ -213,6 +222,13 @@ func (m FileManifest) validateFiles() error {
 		}
 	}
 	// 多个槽位可以复用同一份提示，但不能引用仅供本地核对的评测文件。
+	for _, c := range m.Checks {
+		for _, eval := range m.Evals {
+			if filepath.Clean(c.Prompt) == filepath.Clean(eval) {
+				return fmt.Errorf("检查项 %q 与评测共用了文件 %q: %w", c.ID, eval, model.ErrInvalid)
+			}
+		}
+	}
 	for slot, prompt := range m.Prompts {
 		for _, eval := range m.Evals {
 			if filepath.Clean(prompt) == filepath.Clean(eval) {

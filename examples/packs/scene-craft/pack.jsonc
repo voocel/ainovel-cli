@@ -1,0 +1,38 @@
+{
+  "id": "scene-craft",
+  "version": "1",
+  "name": "场景细读",
+  "category": "审阅",
+  "description": "每章检查动作与语言，每次阶段审阅核对人物动机。两种时机都会额外调用编辑模型。",
+  "checks": [
+    {
+      "id": "motivation",
+      "name": "人物动机",
+      "at": "range.review",
+      "inputs": [
+        "chapters",
+        "characters",
+        "relationships"
+      ],
+      "prompt": "checks/motivation.md"
+    },
+    {
+      "id": "scene",
+      "name": "场景可信度",
+      "at": "chapter.submit",
+      "inputs": [
+        "chapter"
+      ],
+      "prompt": "checks/scene.md"
+    },
+    {
+      "id": "language",
+      "name": "语言自然度",
+      "at": "chapter.submit",
+      "inputs": [
+        "chapter"
+      ],
+      "prompt": "checks/language.md"
+    }
+  ]
+}

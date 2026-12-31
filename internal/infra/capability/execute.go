@@ -85,9 +85,15 @@ func (r *Runtime) Execute(ctx context.Context, operation model.Operation) (model
 	}
 
 	// 工具串行执行（都不声明可并行）；提交与停止判定在同一循环内，结果只在循环结束后读取。
+	executionCtx, stopExecution := context.WithCancelCause(ctx)
+	defer stopExecution(nil)
+	check, err := r.submissionChecks(compiled, stopExecution)
+	if err != nil {
+		return model.OperationOutcome{}, err
+	}
 	var submitted *model.Proposal
 	var verdict *model.ReviewVerdict
-	tools, err := r.toolsFor(operation, compiled, func(proposal model.Proposal) (model.Proposal, error) {
+	tools, err := r.toolsFor(operation, compiled, check, func(proposal model.Proposal) (model.Proposal, error) {
 		if submitted != nil {
 			same, err := sameSubmission(*submitted, proposal)
 			if err != nil {
@@ -126,7 +132,7 @@ func (r *Runtime) Execute(ctx context.Context, operation model.Operation) (model
 		return model.OperationOutcome{}, err
 	}
 
-	recoveredMessages, lastFailure, err := r.restoreMessages(ctx, operation)
+	recoveredMessages, lastFailure, err := r.restoreMessages(ctx, operation, check)
 	if err != nil {
 		return model.OperationOutcome{}, err
 	}
@@ -151,20 +157,24 @@ func (r *Runtime) Execute(ctx context.Context, operation model.Operation) (model
 	var resume string
 	if len(recoveredMessages) > 0 || len(workspaceArtifacts) > 0 || lastFailure != "" {
 		resume = fmt.Sprintf(
-			"\n\n继续已有 Operation 工作区：当前是第 %d 次尝试，已恢复 %d 条消息和 %d 个工件。从已有工件继续，不要从头重写。",
+			"\n\n继续已有 Operation 工作区：当前是第 %d 次尝试，已恢复 %d 条消息和 %d 个工件。从已有工件继续。",
 			operation.Attempt, len(recoveredMessages), len(workspaceArtifacts),
 		)
 	}
 	// 重开的会话必须知道上次为什么失败（D56）：否则只是换个尝试号重复同样的错。
 	if lastFailure != "" {
 		resume += fmt.Sprintf("\n上一次尝试失败原因：%s。先针对这个原因修正，再继续。", lastFailure)
+		if len(workspaceArtifacts) > 0 {
+			switch task.(type) {
+			case *model.WriteChapterInput, *model.RewriteChapterInput, *model.ReworkChapterInput:
+				resume += "\n先 workspace_read，按当前 adjust 修改。若只需补登记实体或更正事实，保留正文和人名，直接修正 proposal_submit 参数。"
+			}
+		}
 		if operation.Kind == model.OperationRewriteChapter || operation.Kind == model.OperationReworkChapter {
 			resume += "\n用 authority_read 回查本次修改的章，仅逐条处理该章 facts，不要把前文同名事实抄进来。"
 		}
 	}
 
-	executionCtx, stopExecution := context.WithCancelCause(ctx)
-	defer stopExecution(nil)
 	stream := newLiveStream(task) // 随本次执行生灭：流式工具调用的身份与参数流的提取状态
 	var end agentcore.RunEnd
 	var toolFailure string
@@ -191,6 +201,11 @@ func (r *Runtime) Execute(ctx context.Context, operation model.Operation) (model
 					Kind: model.TranscriptMessage, Payload: payload, CreatedAt: e.Message.Time,
 				}, messageUsage(e.Message.Usage), toolErrors(e.Message)); err != nil {
 					return err
+				}
+				if check != nil && check.pending {
+					if err := check.observeReceipt(e.Message); err != nil {
+						return err
+					}
 				}
 				if result, ok := e.Message.ToolResult(); ok {
 					lastStop = ""
@@ -510,7 +525,7 @@ func endedWithout(end agentcore.RunEnd, cause error) error {
 // restoreMessages 把之前尝试的对话导回本次会话，并取出最近一次执行失败的原因（D56）。
 // 租约回收判的失败只说明执行者失联，模型服务一侧的失败与写作无关（D76），模型都无从
 // 修正，不带回。
-func (r *Runtime) restoreMessages(ctx context.Context, operation model.Operation) ([]agentcore.Message, string, error) {
+func (r *Runtime) restoreMessages(ctx context.Context, operation model.Operation, check *submissionCheck) ([]agentcore.Message, string, error) {
 	if operation.Attempt <= 1 {
 		return nil, "", nil
 	}
@@ -529,7 +544,7 @@ func (r *Runtime) restoreMessages(ctx context.Context, operation model.Operation
 			}
 		}
 	}
-	if blockedThrough == operation.Attempt-1 {
+	if blockedThrough == operation.Attempt-1 && check == nil {
 		return nil, lastFailure, nil
 	}
 	entries, err := r.store.ListTranscript(ctx, operation.ID)
@@ -538,12 +553,26 @@ func (r *Runtime) restoreMessages(ctx context.Context, operation model.Operation
 	}
 	messages := make([]agentcore.Message, 0, len(entries))
 	for _, entry := range entries {
-		if entry.Attempt <= blockedThrough || entry.Attempt >= operation.Attempt || entry.Kind != model.TranscriptMessage {
+		if entry.Attempt >= operation.Attempt {
+			continue
+		}
+		if entry.Kind == model.TranscriptJudgment && check != nil {
+			if err := check.restoreJudgment(entry.Payload); err != nil {
+				return nil, "", fmt.Errorf("restore judgment %d: %w", entry.Sequence, err)
+			}
+		}
+		// 显式重开会话不恢复旧反馈，但完全相同的校读结果仍可复用。
+		if entry.Attempt <= blockedThrough || entry.Kind != model.TranscriptMessage {
 			continue
 		}
 		var message agentcore.Message
 		if err := json.Unmarshal(entry.Payload, &message); err != nil {
 			return nil, "", fmt.Errorf("restore transcript entry %d: %w", entry.Sequence, err)
+		}
+		if check != nil {
+			if err := check.observeReceipt(message); err != nil {
+				return nil, "", fmt.Errorf("restore receipt %d: %w", entry.Sequence, err)
+			}
 		}
 		messages = append(messages, uncached(message))
 	}

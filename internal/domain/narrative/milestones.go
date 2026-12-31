@@ -18,6 +18,7 @@ type Milestone struct {
 
 const (
 	AtChapter     = "指定章兑现"
+	onlyAtChapter = "仅在指定章兑现，此前不得发生"
 	BeforeChapter = "截至该章不得发生"
 	ByChapter     = "最迟该章完成"
 	AtFinale      = "终章兑现"
@@ -30,11 +31,26 @@ func (m Milestone) Covers(n int) bool {
 	return n > 0 && n == m.Chapter
 }
 
-var chapterTiming = regexp.MustCompile(`(?:第\s*([0-9]+|[零〇一二两三四五六七八九十百千]+)\s*章|终章|结尾|大结局)\s*(之前|以前|前半|前段|前部|前|才|必须|让|需要|务必|揭晓|揭开|交代|说明|回答)`)
+var chapterTiming = regexp.MustCompile(`(?:第\s*([0-9]+|[零〇一二两三四五六七八九十百千]+)\s*章|终章|最后一章|结尾|大结局)\s*(?:(?:完结|收官)\s*)?[，,：:]?\s*(之前|以前|前半|前段|前部|前|才|必须|让|需要|务必|揭晓|揭开|交代|说明|回答|解释)`)
 var prohibited = regexp.MustCompile(`不能|不得|不许|不要|不可|禁止|不应|不让|不知|不准|严禁`)
 
-// Milestones 只提取有明确时点的句子。保留原句供模型核对人物、指代和否定。
+// Milestones 把“第 N 章才”拆成写作、审阅分别核对的保密期与兑现章。
 func Milestones(premise string, final int) []Milestone {
+	var list []Milestone
+	for _, m := range plannedMilestones(premise, final) {
+		if m.When == onlyAtChapter {
+			if m.Chapter > 1 {
+				list = append(list, Milestone{Text: m.Text, When: BeforeChapter, Chapter: m.Chapter - 1})
+			}
+			m.When = AtChapter
+		}
+		list = append(list, m)
+	}
+	return list
+}
+
+// 规划只给一个落点，避免把保密截止章误排成揭晓章。
+func plannedMilestones(premise string, final int) []Milestone {
 	var list []Milestone
 	for sentence := range strings.FieldsFuncSeq(premise, func(r rune) bool { return strings.ContainsRune("。！？；\n", r) }) {
 		text := strings.TrimSpace(sentence)
@@ -67,9 +83,7 @@ func Milestones(premise string, final int) []Milestone {
 					m.When = BeforeChapter
 				}
 			case "才":
-				if m.Chapter > 1 {
-					list = append(list, Milestone{Text: text, When: BeforeChapter, Chapter: m.Chapter - 1})
-				}
+				m.When = onlyAtChapter
 			}
 			if m.When != BeforeChapter {
 				m.Targets = listedTargets(clause)
@@ -81,14 +95,18 @@ func Milestones(premise string, final int) []Milestone {
 }
 
 // 只拆明确列举的待答问题，保留并列句里的独立后果。
-var answerList = regexp.MustCompile(`^(?:才|必须|需要|务必)?(?:交代|回答|说明|解释|揭晓)(.+)$`)
+var answerList = regexp.MustCompile(`^(?:才|必须|需要|务必)?(?:交代|回答|说明|解释|揭晓|揭开)(.+)$`)
+var followup = regexp.MustCompile(`[，,]\s*(?:并且|并|必须|务必)`)
 
 func listedTargets(clause string) []string {
 	match := answerList.FindStringSubmatch(clause)
 	if match == nil {
 		return nil
 	}
-	answers, consequence, _ := strings.Cut(match[1], "，并")
+	answers, consequence := match[1], ""
+	if split := followup.FindStringIndex(answers); split != nil {
+		answers, consequence = answers[:split[0]], answers[split[1]:]
+	}
 	if strings.ContainsAny(answers, "，,") {
 		return nil
 	}
@@ -118,14 +136,16 @@ func (s *Story) schedule(after, chapter, final int) schedule {
 		final = len(s.ordered[model.PlanChapter])
 	}
 	var result schedule
-	next := 0
-	for _, m := range Milestones(s.content.Intent.Premise, final) {
-		if chapter == 0 {
+	if chapter == 0 {
+		for _, m := range plannedMilestones(s.content.Intent.Premise, final) {
 			if m.Chapter == 0 || m.Chapter > after {
 				result.Milestones = append(result.Milestones, m)
 			}
-			continue
 		}
+		return result
+	}
+	next := 0
+	for _, m := range Milestones(s.content.Intent.Premise, final) {
 		if m.Covers(chapter) {
 			result.Milestones = append(result.Milestones, m)
 		} else if m.Chapter > chapter && (next == 0 || m.Chapter <= next) {
@@ -133,6 +153,7 @@ func (s *Story) schedule(after, chapter, final int) schedule {
 				result.Upcoming = nil
 				next = m.Chapter
 			}
+			m.When = "留到该章兑现，本章不得提前完成"
 			result.Upcoming = append(result.Upcoming, m)
 		}
 	}

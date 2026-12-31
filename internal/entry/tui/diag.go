@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -9,6 +10,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/voocel/ainovel-cli/internal/app/diag"
 	domainmodel "github.com/voocel/ainovel-cli/internal/domain/model"
 )
@@ -151,7 +153,7 @@ func (m model) formatDiagnostics() {
 		}
 		for _, e := range r.Transcript {
 			fmt.Fprintf(&b, "\n#%d · 尝试 %d · %s · %s\n", e.Sequence, e.Attempt, e.Kind, e.CreatedAt.Format("01-02 15:04:05"))
-			b.WriteString(diagnosticTranscriptText(e.Text))
+			b.WriteString(diagnosticEntry(e))
 			b.WriteByte('\n')
 			if e.PayloadTruncated {
 				b.WriteString("[此记录内容已截断，完整记录保留在本地数据库]\n")
@@ -357,6 +359,52 @@ func diagnosticAttempt(a domainmodel.OperationAttempt) string {
 		fmt.Fprintf(&b, "原因：%s\n", a.Error)
 	}
 	return b.String()
+}
+
+func diagnosticEntry(e diag.TranscriptEntry) string {
+	if e.Kind != domainmodel.TranscriptJudgment || e.PayloadTruncated {
+		return diagnosticTranscriptText(e.Text)
+	}
+	var j domainmodel.SemanticJudgment
+	if err := json.Unmarshal([]byte(e.Text), &j); err != nil {
+		return "核对记录解析失败 · " + err.Error() + "\n" + diagnosticTranscriptText(e.Text)
+	}
+	if j.Stage == "" {
+		return diagnosticTranscriptText(e.Text)
+	}
+	var b strings.Builder
+	b.WriteString(toolActivityLabel(j.Stage) + " · " + j.CheckSummary())
+	if len(j.Checks) > 0 {
+		fmt.Fprintf(&b, "\n%s/%s", j.Provider, j.Model)
+		if j.Usage != (domainmodel.Usage{}) {
+			b.WriteString(" · " + spendLine(j.Usage))
+		}
+	}
+	for _, group := range [][]domainmodel.CheckSource{j.Checks, j.Skipped, j.Reused} {
+		for _, source := range group {
+			fmt.Fprintf(&b, "\n  %s · v%s · 修订 %d", source.Key, source.Version, source.Revision)
+		}
+	}
+	if j.Error != "" {
+		b.WriteString("\n" + j.Error)
+	}
+	if j.Advice != nil {
+		for i, f := range j.Advice.Findings {
+			fmt.Fprintf(&b, "\n第 %d 章 · %s\n「%s」\n%s", f.Chapter, f.Check, f.Quote, f.Note)
+			if i < len(j.Responses) {
+				response := j.Responses[i]
+				switch {
+				case response.NewQuote != "":
+					fmt.Fprintf(&b, "\n新增引文 · 「%s」", response.NewQuote)
+				case response.RemovedQuote != "":
+					fmt.Fprintf(&b, "\n删除引文 · 「%s」", response.RemovedQuote)
+				case response.KeepReason != "":
+					fmt.Fprintf(&b, "\n保留理由 · %s", response.KeepReason)
+				}
+			}
+		}
+	}
+	return diagnosticTranscriptText(ansi.Strip(b.String()))
 }
 
 // Keep terminal layout bounded even when one persisted message contains a large payload.

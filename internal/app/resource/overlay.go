@@ -119,16 +119,11 @@ func (s *Catalog) SetProjectAssets(ctx context.Context, command SetProjectAssets
 	if err != nil {
 		return ProjectAssetsResult{}, err
 	}
-	refs := model.ProjectAssetRefs{Packs: packs}
-	for _, ref := range command.CreatorProfiles {
-		profile, err := LoadCreatorProfile(ctx, s.store, ref)
-		if err != nil {
-			return ProjectAssetsResult{}, fmt.Errorf("resolve creator profile %q/%s: %w", ref.ID, ref.Scope, err)
-		}
-		refs.CreatorProfiles = append(refs.CreatorProfiles, model.ProjectProfileRef{
-			ID: ref.ID, Scope: ref.Scope, Revision: profile.Revision,
-		})
+	profiles, err := PinCreatorProfiles(ctx, s.store, command.CreatorProfiles)
+	if err != nil {
+		return ProjectAssetsResult{}, err
 	}
+	refs := model.ProjectAssetRefs{Packs: packs, CreatorProfiles: profiles}
 	target := model.AuthorityTarget{Kind: model.AuthorityProject, ID: command.ProjectID}
 	revision, err := s.store.CurrentRevision(ctx, target)
 	if err != nil {

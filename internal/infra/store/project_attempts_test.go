@@ -96,3 +96,52 @@ func TestProjectAttemptsReadAttemptSummaries(t *testing.T) {
 		t.Fatalf("expired attempt = %+v, %v", expired, err)
 	}
 }
+
+func TestCheckUsageSurvivesMigrationAndTranscriptCleanup(t *testing.T) {
+	ctx := t.Context()
+	s := openOperationStore(t)
+	now := operationTime()
+	if _, err := s.CreateOperation(ctx, testOperation("plan", 1, now)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimNextOperation(ctx, "worker", time.Minute, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordAgentBinding(ctx, "plan", 1, model.AgentBinding{Role: "architect", Provider: "test", Model: "planner", Digest: "digest"}, now); err != nil {
+		t.Fatal(err)
+	}
+	usage := model.Usage{Input: 5, Output: 2, CacheRead: 3, Cost: 0.25}
+	payload := json.RawMessage(`{"provider":"test","model":"proofreader","checks":[{"check":"p/c"}],"usage":{"input":5,"output":2,"cache_read":3,"cost":0.25}}`)
+	for range 2 {
+		if _, err := s.AppendTranscript(ctx, model.TranscriptEntry{OperationID: "plan", Attempt: 1, Kind: model.TranscriptJudgment, Payload: payload, CreatedAt: now}, usage, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := model.Usage{Input: 10, Output: 4, CacheRead: 6, Cost: 0.5}
+	verify := func() {
+		t.Helper()
+		attempts, err := s.ProjectAttempts(ctx, "book-1", now)
+		if err != nil || len(attempts) != 1 || attempts[0].CheckModel != "test/proofreader" || attempts[0].CheckUsage != want || attempts[0].Usage != want {
+			t.Fatalf("独立核对归属或合计错误: %+v %v", attempts, err)
+		}
+	}
+	verify()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "DROP TABLE operation_check_usage"); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateV12(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM operation_transcripts WHERE operation_id='plan'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	verify()
+}

@@ -152,7 +152,13 @@ func domainSymbols(t *testing.T) (map[string]string, []string) {
 
 // The novel policy can inspect snapshots and return a step; I/O belongs to Goal.
 func TestNovelDeriverStaysPure(t *testing.T) {
-	path := filepath.Join("..", "app", "novel", "novel_goal.go")
+	for _, name := range []string{"novel_goal.go", "repair.go", "work.go", "review_window.go"} {
+		checkNovelPolicyImports(t, filepath.Join("..", "app", "novel", name))
+	}
+}
+
+func checkNovelPolicyImports(t *testing.T, path string) {
+	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
 	if err != nil {
 		t.Fatalf("parse %s: %v", path, err)
@@ -161,6 +167,10 @@ func TestNovelDeriverStaysPure(t *testing.T) {
 		imported := strings.Trim(spec.Path.Value, `"`)
 		dependency, internal := strings.CutPrefix(imported, modulePath+"/internal/")
 		if !internal {
+			continue
+		}
+		// 审阅窗口使用 derive 的正文与规划意见预算，保持与上下文装配一致。
+		if filepath.Base(path) == "review_window.go" && dependency == "domain/derive" {
 			continue
 		}
 		switch dependency {

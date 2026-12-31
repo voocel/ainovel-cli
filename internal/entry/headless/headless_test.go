@@ -218,8 +218,16 @@ func TestModelCommandsSwitchBindingsAndPersist(t *testing.T) {
 		t.Fatalf("model effort = %+v %v", selection, err)
 	}
 	var all []binding.Selection
-	if err := json.Unmarshal([]byte(run("model")), &all); err != nil || len(all) != 5 || all[0].Model != "gpt-5" {
+	if err := json.Unmarshal([]byte(run("model")), &all); err != nil || len(all) != 6 || all[0].Model != "gpt-5" {
 		t.Fatalf("model = %+v %v", all, err)
+	}
+	run("model", "use", "--role", "reviser", "deepseek-chat")
+	if got := api.Models.Current("reviser"); got.Inherited || got.Connection != "deepseek" || got.Model != "deepseek-chat" {
+		t.Fatalf("省略连接名应使用当前生效连接，得到 %+v", got)
+	}
+	run("model", "use", "--role", "reviser", "--inherit")
+	if got := api.Models.Current("reviser"); !got.Inherited || got.Model != "deepseek-reasoner" || got.Thinking != "high" {
+		t.Fatalf("改稿没有继承写手绑定 %+v", got)
 	}
 	if err := json.Unmarshal([]byte(run("model", "use", "--role", "writer", "--inherit")), &selection); err != nil || !selection.Inherited {
 		t.Fatalf("model use --inherit = %+v %v", selection, err)

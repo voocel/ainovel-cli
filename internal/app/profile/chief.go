@@ -16,13 +16,30 @@ func (s *Compiler) CompileChief(ctx context.Context, projectID string, tools []p
 	if err != nil {
 		return prompt.ChiefPrompt{}, err
 	}
-	packRefs, profileRefs, err := s.pinnedAssets(ctx, target, revision)
+	request, err := s.chiefRequest(ctx, target, revision)
 	if err != nil {
 		return prompt.ChiefPrompt{}, err
+	}
+	request.Tools = tools
+	return prompt.CompileChief(request)
+}
+
+func (s *Compiler) CompileChiefAdvice(ctx context.Context, projectID string, revision model.Revision) (prompt.ChiefPrompt, error) {
+	request, err := s.chiefRequest(ctx, model.AuthorityTarget{Kind: model.AuthorityProject, ID: projectID}, revision)
+	if err != nil {
+		return prompt.ChiefPrompt{}, err
+	}
+	return prompt.CompileChiefAdvice(request)
+}
+
+func (s *Compiler) chiefRequest(ctx context.Context, target model.AuthorityTarget, revision model.Revision) (prompt.ChiefRequest, error) {
+	packRefs, profileRefs, err := s.pinnedAssets(ctx, target, revision)
+	if err != nil {
+		return prompt.ChiefRequest{}, err
 	}
 	packs, profiles, err := s.loadAssets(ctx, packRefs, profileRefs)
 	if err != nil {
-		return prompt.ChiefPrompt{}, err
+		return prompt.ChiefRequest{}, err
 	}
-	return prompt.CompileChief(prompt.ChiefRequest{ProjectID: projectID, Tools: tools, Packs: packs, CreatorProfiles: profiles})
+	return prompt.ChiefRequest{ProjectID: target.ID, Packs: packs, CreatorProfiles: profiles}, nil
 }

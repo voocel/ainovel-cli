@@ -102,6 +102,11 @@ func (s *Store) AppendTranscript(ctx context.Context, entry model.TranscriptEntr
 	if count, err := result.RowsAffected(); err != nil || count != 1 {
 		return model.TranscriptEntry{}, fmt.Errorf("attempt %d of operation %q: %w", entry.Attempt, entry.OperationID, model.ErrNotFound)
 	}
+	if entry.Kind == model.TranscriptJudgment {
+		if err := recordCheckUsage(ctx, tx, entry, spent); err != nil {
+			return model.TranscriptEntry{}, fmt.Errorf("account editor check: %w", err)
+		}
+	}
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(sequence), 0) + 1 FROM operation_transcripts WHERE operation_id = ?`,
 		entry.OperationID).Scan(&entry.Sequence); err != nil {
 		return model.TranscriptEntry{}, fmt.Errorf("allocate transcript sequence: %w", err)

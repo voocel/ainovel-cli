@@ -18,6 +18,25 @@ type DirectiveView struct {
 	Rework bool `json:"rework,omitempty"`
 }
 
+// 让本章章纲与本次写作要求相邻，避免把全弧大纲中的后续转折当成本章任务。
+type chapterTask struct {
+	Chapter     int             `json:"chapter"`
+	CurrentPlan ChapterPlanView `json:"current_plan"`
+	schedule
+	Directives   []DirectiveView `json:"directives,omitempty"`
+	ChapterFacts []FactView      `json:"chapter_facts,omitzero"`
+	Findings     []string        `json:"findings,omitempty"`
+	Goal         string          `json:"goal,omitempty"`
+}
+
+func (s *Story) chapterTask(planID string, directives []model.Directive, goal string) chapterTask {
+	plan := s.chapterPlanView(s.plans[planID])
+	return chapterTask{
+		Chapter: plan.Chapter, CurrentPlan: plan, schedule: s.schedule(0, plan.Chapter, 0),
+		Directives: s.directives(directives), Goal: goal,
+	}
+}
+
 // Task 把任务输入渲染成故事语言（D66）：章号代替章节 ID，待核验事实给出内容，
 // 证据基线、基线 Revision 与提案 ID 这类宿主簿记不进入模型视图。
 func (s *Story) Task(input model.TaskInput) (json.RawMessage, error) {
@@ -51,32 +70,16 @@ func (s *Story) Task(input model.TaskInput) (json.RawMessage, error) {
 			Goal    string     `json:"goal,omitempty"`
 		}{s.chapterNumberOf(input.ChapterID), s.taskFacts(pending), input.Reason, input.Goal}
 	case *model.WriteChapterInput:
-		n := s.chapterNumberOf(input.ChapterPlanID)
-		view = struct {
-			Chapter int `json:"chapter"`
-			schedule
-			Directives []DirectiveView `json:"directives,omitempty"`
-			Goal       string          `json:"goal,omitempty"`
-		}{n, s.schedule(0, n, 0), s.directives(input.Directives), input.Goal}
+		view = s.chapterTask(input.ChapterPlanID, input.Directives, input.Goal)
 	case *model.RewriteChapterInput:
-		n := s.chapterNumberOf(input.ChapterPlanID)
-		view = struct {
-			Chapter int `json:"chapter"`
-			schedule
-			ChapterFacts []FactView      `json:"chapter_facts"`
-			Findings     []string        `json:"findings,omitempty"`
-			Directives   []DirectiveView `json:"directives,omitempty"`
-			Goal         string          `json:"goal,omitempty"`
-		}{n, s.schedule(0, n, 0), s.taskFacts(s.sourcedFrom(input.ChapterID)), input.Findings, s.directives(input.Directives), input.Goal}
+		task := s.chapterTask(input.ChapterPlanID, input.Directives, input.Goal)
+		task.ChapterFacts = s.taskFacts(s.sourcedFrom(input.ChapterID))
+		task.Findings = input.Findings
+		view = task
 	case *model.ReworkChapterInput:
-		n := s.chapterNumberOf(input.ChapterPlanID)
-		view = struct {
-			Chapter int `json:"chapter"`
-			schedule
-			ChapterFacts []FactView      `json:"chapter_facts"`
-			Directives   []DirectiveView `json:"directives"`
-			Goal         string          `json:"goal,omitempty"`
-		}{n, s.schedule(0, n, 0), s.taskFacts(s.sourcedFrom(input.ChapterID)), s.directives(input.Directives), input.Goal}
+		task := s.chapterTask(input.ChapterPlanID, input.Directives, input.Goal)
+		task.ChapterFacts = s.taskFacts(s.sourcedFrom(input.ChapterID))
+		view = task
 	case *model.ReviewRangeInput:
 		requirements := slices.Clone(input.Requirements)
 		for i := range requirements {
@@ -86,10 +89,6 @@ func (s *Story) Task(input model.TaskInput) (json.RawMessage, error) {
 			}
 			requirements[i].AnswerChapterID = "" // 对外只用核验文本里的章号
 		}
-		prior := make([]Finding, 0, len(input.PriorFindings))
-		for _, finding := range input.PriorFindings {
-			prior = append(prior, Finding{Chapter: s.chapterNumberOf(finding.ChapterID), Severity: finding.Severity, Note: finding.Note, Requirement: finding.Requirement})
-		}
 		view = struct {
 			Chapters      []int               `json:"chapters"`
 			Reviewed      []int               `json:"reviewed,omitempty"`
@@ -97,7 +96,7 @@ func (s *Story) Task(input model.TaskInput) (json.RawMessage, error) {
 			PriorFindings []Finding           `json:"prior_findings,omitempty"`
 			Requirements  []model.Requirement `json:"requirements,omitempty"`
 			Goal          string              `json:"goal,omitempty"`
-		}{s.chapterNumbers(input.ChapterIDs), s.chapterNumbers(input.Reviewed), input.Satisfied, prior, requirements, input.Goal}
+		}{s.chapterNumbers(input.ChapterIDs), s.chapterNumbers(input.Reviewed), input.Satisfied, s.FindingViews(input.PriorFindings), requirements, input.Goal}
 	default:
 		return nil, fmt.Errorf("task %T has no story-language view: %w", input, model.ErrInvalid)
 	}
@@ -186,6 +185,15 @@ type Finding struct {
 	Severity    string `json:"severity"`
 	Note        string `json:"note"`
 	Requirement string `json:"requirement,omitempty"`
+}
+
+// FindingViews 把内部章节 ID 换成审阅者使用的章号。
+func (s *Story) FindingViews(findings []model.ReviewFinding) []Finding {
+	views := make([]Finding, 0, len(findings))
+	for _, f := range findings {
+		views = append(views, Finding{Chapter: s.chapterNumberOf(f.ChapterID), Severity: f.Severity, Note: f.Note, Requirement: f.Requirement})
+	}
+	return views
 }
 
 // Findings 把审阅发现落到审阅范围内的正文上。

@@ -233,6 +233,13 @@ func packDetails(doc domain.PackManifest) string {
 	add("替换槽位", doc.Replace)
 	add("上下文偏好", doc.Context.Prioritize)
 	add("审阅重点", doc.Review.Focus)
+	for _, c := range doc.Checks {
+		details := []string{strings.Join(c.Inputs, ", "), c.Prompt}
+		if !c.When.IsZero() {
+			details = append([]string{"触发条件  " + c.When.String()}, details...)
+		}
+		add(c.At+" · "+c.ID+" "+c.Name+"（额外调用编辑模型）", details)
+	}
 	add("参考资料", doc.References)
 	add("模板", doc.Templates)
 	add("评测", doc.Evals)

@@ -126,6 +126,26 @@ func (s *Story) Outline(ids []string) []VolumeView {
 	return volumes
 }
 
+// EndsArc 按当前展开的章纲判断弧末，尚未展开的下一弧不在章纲中。
+func (s *Story) EndsArc(n int) bool {
+	chapters := s.ordered[model.PlanChapter]
+	return n > 0 && n <= len(chapters) && (n == len(chapters) || chapters[n-1].ParentID != chapters[n].ParentID)
+}
+
+// ChangedChapters 按应用补丁后的章号返回本次增改的章纲，局部修改也能看到完整转折。
+func (s *Story) ChangedChapters(patches []model.Patch) []ChapterPlanView {
+	var chapters []ChapterPlanView
+	for _, p := range patches {
+		if p.Document.Kind == model.DocumentPlan {
+			if node := s.plans[p.Document.ID]; node.Kind == model.PlanChapter {
+				chapters = append(chapters, s.chapterPlanView(node))
+			}
+		}
+	}
+	slices.SortFunc(chapters, func(a, b ChapterPlanView) int { return cmp.Compare(a.Chapter, b.Chapter) })
+	return chapters
+}
+
 func (s *Story) chapterPlanView(node model.PlanNode) ChapterPlanView {
 	_, written := s.written[node.ID]
 	view := ChapterPlanView{Chapter: s.number[node.ID], Title: node.Title, Summary: node.Summary, Turn: node.Turn, Written: written}
@@ -245,6 +265,22 @@ func (s *Story) Facts(ids []string) []FactView {
 	return views
 }
 
+// FactsThrough 按叙述进度取冻结版本的设定，排除后文引入或才生效的事实。
+func (s *Story) FactsThrough(kind model.CanonFactKind, through int) []FactView {
+	var ids []string
+	for _, f := range s.content.Canon {
+		if f.Kind != kind || s.chapterNumberOf(f.SourceChapterID) > through || s.chapterNumberOf(f.EffectiveChapter()) > through {
+			continue
+		}
+		if kind == model.CanonState && s.entities[f.SubjectID].Kind != model.EntityCharacter {
+			continue
+		}
+		ids = append(ids, f.ID)
+	}
+	slices.Sort(ids)
+	return s.Facts(ids)
+}
+
 // FactOf 渲染一条给定版本的事实，不必是当前版本：分层上下文按提交时的内容记下变化。
 func (s *Story) FactOf(fact model.CanonFact) FactView { return s.factView(fact) }
 
@@ -274,14 +310,14 @@ func (s *Story) Texts(ids []string) []ChapterText {
 	texts := make([]ChapterText, 0, len(ids))
 	for _, id := range ids {
 		if chapter, ok := s.manuscripts[id]; ok {
-			texts = append(texts, ChapterText{Chapter: s.chapterNumberOf(id), Title: s.plans[chapter.PlanNodeID].Title, Words: chapter.Runes(), Text: joinBlocks(chapter.Blocks)})
+			texts = append(texts, ChapterText{Chapter: s.chapterNumberOf(id), Title: s.plans[chapter.PlanNodeID].Title, Words: chapter.Runes(), Text: JoinBlocks(chapter.Blocks)})
 		}
 	}
 	slices.SortFunc(texts, func(left, right ChapterText) int { return left.Chapter - right.Chapter })
 	return texts
 }
 
-func joinBlocks(blocks []model.ManuscriptBlock) string {
+func JoinBlocks(blocks []model.ManuscriptBlock) string {
 	paragraphs := make([]string, len(blocks))
 	for i, block := range blocks {
 		paragraphs[i] = block.Text
@@ -337,7 +373,7 @@ func (s *Story) Read(query Query) (any, error) {
 		}
 		detail := chapterDetail{ChapterPlanView: s.chapterPlanView(plan), Arc: s.number[plan.ParentID]}
 		if chapter, ok := s.written[plan.ID]; ok {
-			detail.Text = joinBlocks(chapter.Blocks)
+			detail.Text = JoinBlocks(chapter.Blocks)
 			detail.Facts = s.Facts(s.sourcedFrom(chapter.ID))
 		}
 		return detail, nil

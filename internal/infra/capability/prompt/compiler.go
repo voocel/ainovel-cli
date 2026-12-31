@@ -35,7 +35,7 @@ type block struct {
 const CoreProtocolVersion = "core-v5"
 
 func Compile(request CompileRequest) (Compiled, error) {
-	tools, toolDigest, err := compileTools(request.Worker.Tools)
+	tools, toolDigest, err := compileTools(request.submissionTools())
 	if err != nil {
 		return Compiled{}, err
 	}
@@ -186,10 +186,38 @@ func CacheKey(projectID, workerProfile, executionProfileDigest, sessionLineage s
 	return model.Digest([]byte(strings.Join(parts, "\x00"))), nil
 }
 
+// 把选中的复核随工具冻结，已派发的任务不受 Pack 热更新影响。
+func (request CompileRequest) submissionTools() []ToolSchema {
+	checks := PackStack(request.Packs).checks(request.Worker.PromptSlots)
+	if len(checks) == 0 {
+		return request.Worker.Tools
+	}
+	tools := slices.Clone(request.Worker.Tools)
+	for i := range tools {
+		if tools[i].Name == ToolProposalSubmit || tools[i].Name == ToolVerdictSubmit {
+			tools[i].Checks = checks
+			tools[i].Description += "收到 editor_feedback 表示尚未提交。核对每条意见，再提交完整候选及 editor_responses。"
+		}
+	}
+	return tools
+}
+
 func compileTools(input []ToolSchema) ([]ToolSchema, string, error) {
 	tools := append([]ToolSchema(nil), input...)
 	slices.SortFunc(tools, func(a, b ToolSchema) int { return strings.Compare(a.Name, b.Name) })
 	for i := range tools {
+		if len(tools[i].Checks) > 0 {
+			var schema map[string]any
+			if err := json.Unmarshal(tools[i].InputSchema, &schema); err != nil {
+				return nil, "", fmt.Errorf("decode submission schema: %w", err)
+			}
+			props, ok := schema["properties"].(map[string]any)
+			if !ok {
+				return nil, "", fmt.Errorf("submission tool %q requires properties: %w", tools[i].Name, model.ErrInvalid)
+			}
+			props["editor_responses"] = json.RawMessage(editorResponsesSchema)
+			tools[i].InputSchema = json.RawMessage(mustSchema(schema))
+		}
 		canonical, err := canonicalJSON(tools[i].InputSchema)
 		if err != nil {
 			return nil, "", fmt.Errorf("canonicalize tool %q: %w", tools[i].Name, err)

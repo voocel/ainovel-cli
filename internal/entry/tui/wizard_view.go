@@ -175,7 +175,7 @@ func (m model) roleLine(c *pageColumn, index int, role string) {
 			right = "上下文 " + formatWindow(current.ContextWindow)
 		}
 	case current.Inherited:
-		value = benchTheme.Muted.Render("跟随默认")
+		value = benchTheme.Muted.Render(followLabel(role))
 	default:
 		thinking := m.api.Models.Config().Roles[role].Thinking
 		if thinking == "" {
@@ -297,8 +297,8 @@ func (m model) choiceLine(choice binding.Choice, width int, selected bool) strin
 		mark, tone = "● ", benchTheme.Accent
 	}
 	if choice.Connection == "" {
-		current := m.api.Models.Current("")
-		return listRow([]styled{{mark, tone}, {"跟随默认", benchTheme.Text}}, []styled{{current.Connection + " / " + current.Model, benchTheme.Muted}}, width, lookOf(selected))
+		current := m.api.Models.Current(binding.ParentRole(m.wizard.role))
+		return listRow([]styled{{mark, tone}, {followLabel(m.wizard.role), benchTheme.Text}}, []styled{{current.Connection + " / " + current.Model, benchTheme.Muted}}, width, lookOf(selected))
 	}
 	var right []styled
 	if window := m.api.Models.ContextWindow(choice.Connection, choice.Model); window > 0 {

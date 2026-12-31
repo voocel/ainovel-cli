@@ -28,10 +28,20 @@ var Slots = []Slot{
 	SlotWriterRewrite, SlotEditorStoryReview, SlotEditorStyleReview, SlotChiefConverse,
 }
 
+type BoundCheck struct {
+	model.PackCheck
+	Pack     string         `json:"pack"`
+	Version  string         `json:"version"`
+	Revision model.Revision `json:"revision"`
+}
+
+func (c BoundCheck) Key() string { return c.Pack + "/" + c.ID }
+
 type ToolSchema struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	InputSchema json.RawMessage `json:"input_schema"`
+	Checks      []BoundCheck    `json:"checks,omitempty"`
 }
 
 // WorkerProfile 是一个固定职责的 Worker：用哪些 Prompt 槽位、哪些工具、哪个模型角色，
@@ -45,9 +55,8 @@ type WorkerProfile struct {
 	StopCondition string
 }
 
-// ModelRoles 是可单独绑定模型的角色：Worker Profile 声明前三个，主编用 ChiefRole；配置的
-// 角色映射按这些键覆盖默认模型。
-var ModelRoles = []string{"architect", "writer", "editor", ChiefRole}
+// ModelRoles 是可单独绑定模型的角色。
+var ModelRoles = []string{"architect", "writer", "reviser", "editor", ChiefRole}
 
 // ChiefRole 是主编的模型角色（D74）。
 const ChiefRole = model.ChiefRole

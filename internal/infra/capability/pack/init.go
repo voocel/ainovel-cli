@@ -43,6 +43,12 @@ func WriteDirectory(dir string, m model.PackManifest) (Loaded, error) {
 		manifest.Prompts[slot] = name
 		files[name] = m.PromptOverlays[slot]
 	}
+	for i, c := range m.Checks {
+		name := fmt.Sprintf("check-%d.md", i+1)
+		files[name] = c.Prompt
+		c.Prompt = name
+		manifest.Checks = append(manifest.Checks, c)
+	}
 	for i, rule := range m.Rules {
 		name := fmt.Sprintf("rule-%d.md", i+1)
 		manifest.Rules = append(manifest.Rules, name)

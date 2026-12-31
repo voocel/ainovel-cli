@@ -35,6 +35,7 @@ type Service struct {
 	projects  *projectdoc.Repository
 	decisions *decision.Review
 	novels    *novel.Application
+	reviews   *novel.Reviews
 	runs      *creation.Coordinator
 	bench     *workbench.Query
 	prompts   *profile.Compiler
@@ -44,10 +45,10 @@ type Service struct {
 }
 
 func New(
-	s *store.Store, projects *projectdoc.Repository, decisions *decision.Review, novels *novel.Application,
+	s *store.Store, projects *projectdoc.Repository, decisions *decision.Review, novels *novel.Application, reviews *novel.Reviews,
 	runs *creation.Coordinator, bench *workbench.Query, prompts *profile.Compiler, models Models,
 ) *Service {
-	return &Service{store: s, projects: projects, decisions: decisions, novels: novels, runs: runs, bench: bench, prompts: prompts, models: models}
+	return &Service{store: s, projects: projects, decisions: decisions, novels: novels, reviews: reviews, runs: runs, bench: bench, prompts: prompts, models: models}
 }
 
 // Wait 等全部会话的后台工作收尾，最多 grace；超时返回 false，剩下的交给租约到期回收。

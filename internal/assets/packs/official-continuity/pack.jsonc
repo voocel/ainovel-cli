@@ -1,0 +1,31 @@
+{
+  "id": "official-continuity",
+  "version": "2",
+  "name": "时序与改稿核对",
+  "category": "审阅",
+  "description": "规划有指定时点或正文经过修改时，额外调用编辑模型核对提前揭晓、事实丢失和证词变化。",
+  "checks": [
+    {
+      "id": "plan-timing",
+      "name": "规划时序核对",
+      "at": "plan.submit",
+      "inputs": [
+        "changed_plans",
+        "milestones"
+      ],
+      "prompt": "checks/plan-timing.md"
+    },
+    {
+      "id": "revision-facts",
+      "name": "改稿事实核对",
+      "at": "chapter.revise",
+      "inputs": [
+        "before",
+        "after",
+        "submitted_facts",
+        "instructions"
+      ],
+      "prompt": "checks/revision-facts.md"
+    }
+  ]
+}

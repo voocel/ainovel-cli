@@ -1,12 +1,14 @@
 {
   "id": "official-longform",
-  "version": "1",
+  "version": "3",
   "name": "长篇叙事与伏笔",
   "category": "技法",
   "description": "沿故事弧推进长线，追踪承诺、回响和兑现。",
   "prompts": {
+    "architect.story_design": "story_design.md",
     "architect.arc_expand": "arc_expand.md",
-    "writer.chapter_plan": "chapter_plan.md"
+    "writer.chapter_plan": "chapter_plan.md",
+    "writer.chapter_draft": "chapter_draft.md"
   },
   "context": {
     "prioritize": [
@@ -17,7 +19,8 @@
   },
   "review": {
     "focus": [
-      "本弧哪些承诺已经兑现，哪些只被提及而未推进？请给出章号。"
+      "本弧哪些承诺已经兑现，哪些只被提及而未推进？请给出章号。",
+      "相邻章节反复追查同一件事时，指出新证据改变了哪次选择。结论能否从已写的场景推出？区分人物猜测、证人所见和实际验证。"
     ]
   }
 }

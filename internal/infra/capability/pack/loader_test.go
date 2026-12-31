@@ -194,3 +194,38 @@ func TestLoadFSMatchesDirectoryAndRejectsEscapes(t *testing.T) {
 		t.Fatalf("escaping asset path error = %v", err)
 	}
 }
+
+func TestPackChecksSurviveCopyAndArchive(t *testing.T) {
+	root := t.TempDir()
+	m := model.PackManifest{ID: "custom", Name: "对白", Version: "1", Checks: []model.PackCheck{
+		{ID: "voice", At: model.CheckChapter, When: model.CheckWhen{EveryChapters: new(10), ArcEnd: true}, Inputs: []string{"chapter"}, Prompt: "谁会用这句话？"},
+	}}
+	copied, err := WriteDirectory(filepath.Join(root, "copy"), m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "custom.novelpack")
+	if err := ExportArchive(file, copied.Manifest); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadArchive(file)
+	if err != nil || loaded.Digest != copied.Digest || len(loaded.Manifest.Checks) != 1 || loaded.Manifest.Checks[0].Prompt != m.Checks[0].Prompt || loaded.Manifest.Checks[0].When.Matches(10, false) || loaded.Manifest.Checks[0].When.Matches(9, true) || !loaded.Manifest.Checks[0].When.Matches(10, true) {
+		t.Fatalf("分发后检查项丢失: %+v %v", loaded, err)
+	}
+	badPrompt := m.Checks[0]
+	badPrompt.Prompt = "\ufeff\r\n "
+	if err := model.ValidatePackChecks([]model.PackCheck{badPrompt}); err == nil {
+		t.Fatal("不应接受仅包含 BOM 和空白的检查提示")
+	}
+	for _, bad := range []model.PackCheck{
+		{ID: "voice", At: model.CheckChapter, Inputs: []string{"chapter"}, Prompt: "方法", When: model.CheckWhen{EveryChapters: new(0)}},
+		{ID: "voice", At: model.CheckChapter, Inputs: []string{"chapter"}, Prompt: "方法", When: model.CheckWhen{Chapters: []int{1, 1}}},
+		{ID: "voice", At: "unknown", Inputs: []string{"chapter"}, Prompt: "方法"},
+		{ID: "voice", At: model.CheckChapter, Inputs: []string{"chapter", "before"}, Prompt: "方法"},
+		{ID: "voice", At: model.CheckRange, Inputs: []string{"characters"}, Prompt: "方法"},
+	} {
+		if err := model.ValidatePackChecks([]model.PackCheck{bad}); err == nil {
+			t.Fatalf("应拒绝 %+v", bad)
+		}
+	}
+}

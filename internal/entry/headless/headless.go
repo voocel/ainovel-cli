@@ -40,7 +40,7 @@ func commands() []Command {
 		{Name: "quick", Summary: "一句话要求连续写几章；等待裁决时给出下一步", Storage: StorageFull, run: runQuick,
 			Usage: "quick write"},
 		{Name: "creation", Summary: "创作运行：启动、查看、调策略、暂停、取消、事件", Storage: StorageFull, run: runCreation,
-			Usage: "creation start|show|strategy|pause|cancel|events"},
+			Usage: "creation start|show|advise|strategy|pause|cancel|events"},
 		{Name: "project", Summary: "作品：创建、查看、导出导入、回滚、审批策略、书级规则、资产、要求、裁决、锁定", Storage: StorageFull, run: runProject,
 			Usage: "project create|show|export|import|delete|derived|revert|lock|unlock|approval|overlay|assets|directive add|retire|list|adjudication add|withdraw|list"},
 		{Name: "proposal", Summary: "提案：查看、通过、否决、裁决语义冲突", Storage: StorageFull, run: runProposal,

@@ -40,11 +40,7 @@ func New(
 
 type PackRef = model.ProjectPackRef
 
-type CreatorProfileRef struct {
-	ID       string         `json:"id"`
-	Scope    string         `json:"scope"`
-	Revision model.Revision `json:"revision,omitempty"`
-}
+type CreatorProfileRef = model.ProjectProfileRef
 
 type InstalledPack struct {
 	Manifest model.PackManifest `json:"manifest"`
@@ -479,6 +475,20 @@ func LoadPack(ctx context.Context, authorityStore *store.Store, ref PackRef) (pr
 		return prompt.VersionedPack{}, err
 	}
 	return prompt.VersionedPack{Revision: revision, Manifest: manifest}, nil
+}
+
+// PinCreatorProfiles 在写入作品或启动创作前解析版本，避免同一轮中途换用新偏好。
+func PinCreatorProfiles(ctx context.Context, s *store.Store, refs []CreatorProfileRef) ([]CreatorProfileRef, error) {
+	var pinned []CreatorProfileRef
+	for _, ref := range refs {
+		profile, err := LoadCreatorProfile(ctx, s, ref)
+		if err != nil {
+			return nil, fmt.Errorf("resolve creator profile %q/%s: %w", ref.ID, ref.Scope, err)
+		}
+		ref.Revision = profile.Revision
+		pinned = append(pinned, ref)
+	}
+	return pinned, nil
 }
 
 func LoadCreatorProfile(

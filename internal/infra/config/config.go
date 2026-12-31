@@ -34,7 +34,7 @@ type ProviderConfig struct {
 	Models  []string `json:"models,omitempty"`
 }
 
-// RoleConfig 是某个角色（architect / writer / editor）的模型覆盖；Thinking 留空继承顶层。
+// RoleConfig 是某个角色的模型覆盖，Thinking 留空继承顶层。
 type RoleConfig struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model"`

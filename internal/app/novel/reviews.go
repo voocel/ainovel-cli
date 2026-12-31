@@ -44,57 +44,40 @@ func (g *Goal) Next(ctx context.Context, run model.CreationRun) (creation.Decisi
 		return creation.Decision{}, err
 	}
 	decision := creation.Decision{Revision: p.Revision}
-	verdicts, prior, err := g.reader.listVerdicts(ctx, p)
+	evidence, err := g.reader.Evidence(ctx, p)
 	if err != nil {
 		return decision, err
 	}
-	evidence, err := g.reader.evidence(ctx, p)
-	if err != nil {
-		return decision, err
-	}
-	evidence.Verdicts, evidence.Prior = verdicts, prior
 	decision.Step, err = (Policy{}).Next(p, run, evidence)
 	return decision, err
 }
 
-// RepairHold 是 run 推进卡住的那一章（Policy.RepairHold）：工作台据此让用户接受现状或跟主编说怎么改。
-func (s *Reviews) RepairHold(ctx context.Context, project projectdoc.Snapshot, run model.CreationRun) (string, error) {
-	verdicts, prior, err := s.listVerdicts(ctx, project)
+// RepairHold 与创作推进走同一条推导路径，工作台和主编看到同一组有效阻塞意见。
+func (s *Reviews) RepairHold(ctx context.Context, project projectdoc.Snapshot, run model.CreationRun) (*RepairHold, error) {
+	evidence, err := s.Evidence(ctx, project)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	evidence, err := s.evidence(ctx, project)
-	if err != nil {
-		return "", err
-	}
-	evidence.Verdicts, evidence.Prior = verdicts, prior
 	return (Policy{}).RepairHold(project, run, evidence)
 }
 
-// Marks 是标记在案的章（Policy.Marks）：工作台据此在时间线上交代、主编据此知道哪些章没改好。
-func (s *Reviews) Marks(ctx context.Context, project projectdoc.Snapshot, run model.CreationRun) ([]Mark, error) {
-	verdicts, _, err := s.listVerdicts(ctx, project)
-	if err != nil {
-		return nil, err
-	}
-	evidence, err := s.evidence(ctx, project)
-	if err != nil {
-		return nil, err
-	}
-	evidence.Verdicts = verdicts
-	return (Policy{}).Marks(project, run, evidence)
-}
-
-// evidence 读作品上等用户确认的修改与各章用掉的修订预算。预算按章计连续的自动修订
+// Evidence 读审阅裁定、等用户确认的修改与各章用掉的修订预算。预算按章计连续的自动修订
 // （D63、D94）：这一章最近一次返工（没有返工时自写成）以来已派发且不再执行的重写，跨运行
 // 累计。预算管的是无人过问的连续重写，新开一轮、调整策略都不让用尽的章重来；返工是用户
 // 点名的改动，重新起算。
-func (s *Reviews) evidence(ctx context.Context, project projectdoc.Snapshot) (Evidence, error) {
+func (s *Reviews) Evidence(ctx context.Context, project projectdoc.Snapshot) (Evidence, error) {
+	verdicts, prior, err := s.listVerdicts(ctx, project)
+	if err != nil {
+		return Evidence{}, err
+	}
 	pending, err := s.store.PendingProposals(ctx, model.AuthorityTarget{Kind: model.AuthorityProject, ID: project.ID})
 	if err != nil {
 		return Evidence{}, err
 	}
-	evidence := Evidence{Change: slices.ContainsFunc(pending, func(proposal model.Proposal) bool { return proposal.Author == model.ChiefAuthor })}
+	evidence := Evidence{
+		Verdicts: verdicts, Prior: prior,
+		Change: slices.ContainsFunc(pending, func(proposal model.Proposal) bool { return proposal.Author == model.ChiefAuthor }),
+	}
 	operations, err := s.store.ProjectOperations(ctx, project.ID, model.OperationRewriteChapter, model.OperationReworkChapter)
 	if err != nil {
 		return Evidence{}, err

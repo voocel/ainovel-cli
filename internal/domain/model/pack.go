@@ -53,6 +53,7 @@ type PackManifest struct {
 	ID             string            `json:"id"`
 	Version        string            `json:"version"`
 	Name           string            `json:"name"`
+	Checks         []PackCheck       `json:"checks,omitempty"`
 	PromptOverlays map[string]string `json:"prompt_overlays,omitempty"`
 	Rules          []string          `json:"rules,omitempty"`
 	References     []string          `json:"references,omitempty"`
@@ -66,6 +67,9 @@ type PackManifest struct {
 func (v PackManifest) Validate() error {
 	if strings.TrimSpace(v.ID) == "" || strings.TrimSpace(v.Version) == "" || strings.TrimSpace(v.Name) == "" {
 		return fmt.Errorf("pack id, version and name are required: %w", ErrInvalid)
+	}
+	if err := ValidatePackChecks(v.Checks); err != nil {
+		return fmt.Errorf("pack %q: %w", v.ID, err)
 	}
 	for slot := range v.PromptOverlays {
 		if strings.TrimSpace(slot) == "" {
@@ -159,6 +163,11 @@ func (v PackManifest) validateEvalIsolation() error {
 	}
 	for slot, content := range v.PromptOverlays {
 		if err := check(slot, content); err != nil {
+			return err
+		}
+	}
+	for _, c := range v.Checks {
+		if err := check(c.ID, c.Prompt); err != nil {
 			return err
 		}
 	}

@@ -42,12 +42,13 @@ type ProjectDraft struct {
 }
 
 type CreateProjectCommand struct {
-	ProjectID string
-	ChangeID  string
-	UserID    string
-	Reason    string
-	Draft     ProjectDraft
-	CreatedAt time.Time
+	ProjectID      string
+	ChangeID       string
+	UserID         string
+	Reason         string
+	Draft          ProjectDraft
+	PinnedProfiles []model.ProjectProfileRef
+	CreatedAt      time.Time
 }
 
 type Snapshot struct {
@@ -112,7 +113,7 @@ func (s *Repository) CreateProject(ctx context.Context, command CreateProjectCom
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("pin project packs: %w", err)
 	}
-	patches, err := projectDraftPatches(command.Draft, packs)
+	patches, err := projectDraftPatches(command.Draft, model.ProjectAssetRefs{Packs: packs, CreatorProfiles: command.PinnedProfiles})
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -225,10 +226,13 @@ func (s *Repository) DerivedDocuments(
 
 // projectDraftPatches 是建书的补丁：与导入同一份投影→文档映射，按文档键排序。审批策略
 // 总会写入，作品快照因此总有确定的策略。
-func projectDraftPatches(draft ProjectDraft, packs []model.ProjectPackRef) ([]model.Patch, error) {
+func projectDraftPatches(draft ProjectDraft, refs model.ProjectAssetRefs) ([]model.Patch, error) {
 	var assets *model.ProjectAssetRefs
-	if len(packs) > 0 {
-		assets = &model.ProjectAssetRefs{Packs: packs}
+	if len(refs.Packs) > 0 || len(refs.CreatorProfiles) > 0 {
+		if err := refs.Validate(); err != nil {
+			return nil, err
+		}
+		assets = &refs
 	}
 	if draft.Approval == "" {
 		draft.Approval = model.ApprovalAuto

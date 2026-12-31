@@ -9,6 +9,7 @@ import (
 	"github.com/voocel/ainovel-cli/internal/domain/change"
 	"github.com/voocel/ainovel-cli/internal/domain/model"
 	"github.com/voocel/ainovel-cli/internal/domain/narrative"
+	"github.com/voocel/ainovel-cli/internal/infra/activity"
 	"github.com/voocel/ainovel-cli/internal/infra/capability/prompt"
 	"github.com/voocel/ainovel-cli/internal/infra/llm"
 	"github.com/voocel/ainovel-cli/internal/infra/llm/models"
@@ -301,7 +302,7 @@ func (r *Runtime) AnalyzeSemanticCompliance(
 	feed.finish(err)
 	// 判断用的是默认绑定、不在 Agent 会话里：对话记录记下实际模型与结论，用量按同一价目
 	// 并入所在尝试，创作团队的统计计入所在任务。
-	judgment := semanticJudgment{Provider: binding.Provider, Model: binding.Model}
+	judgment := model.SemanticJudgment{Provider: binding.Provider, Model: binding.Model}
 	if err != nil {
 		judgment.Error = err.Error()
 	} else {
@@ -316,15 +317,8 @@ func (r *Runtime) AnalyzeSemanticCompliance(
 	return report, nil
 }
 
-// semanticJudgment 是一次语义合规判断的对话记录：实际模型，以及结论或失败原因。
-type semanticJudgment struct {
-	Provider string                          `json:"provider"`
-	Model    string                          `json:"model"`
-	Report   *model.SemanticComplianceReport `json:"report,omitempty"`
-	Error    string                          `json:"error,omitempty"`
-}
-
-func (r *Runtime) recordJudgment(ctx context.Context, operation model.Operation, judgment semanticJudgment, spent model.Usage) error {
+func (r *Runtime) recordJudgment(ctx context.Context, operation model.Operation, judgment model.SemanticJudgment, spent model.Usage) error {
+	judgment.Usage = spent
 	payload, err := json.Marshal(judgment)
 	if err != nil {
 		return fmt.Errorf("encode semantic judgment: %w", err)
@@ -333,6 +327,9 @@ func (r *Runtime) recordJudgment(ctx context.Context, operation model.Operation,
 		OperationID: operation.ID, Attempt: operation.Attempt,
 		Kind: model.TranscriptJudgment, Payload: payload, CreatedAt: r.now(),
 	}, spent, 0)
+	if err == nil && judgment.Stage != "" {
+		r.publishNotice(operation, activity.ToneInfo, judgment.CheckSummary())
+	}
 	return err
 }
 

@@ -561,7 +561,7 @@ func (m model) assignRole(choice binding.Choice) (tea.Model, tea.Cmd) {
 	notice := "已换用 " + choice.Connection + " / " + choice.Model
 	switch {
 	case role != "" && choice.Connection == "":
-		notice = roleNames[role] + " 跟随默认"
+		notice = roleNames[role] + " " + followLabel(role)
 	case role != "":
 		notice = roleNames[role] + " 改用 " + choice.Connection + " / " + choice.Model
 	}

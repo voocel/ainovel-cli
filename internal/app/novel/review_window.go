@@ -114,14 +114,22 @@ func RequirementsByChapter(project projectdoc.Snapshot, final int) map[int][]Cha
 	list, _ := requirements(project, final)
 	planned := len(model.ChapterPlansInOrder(project.Plan))
 	byChapter := make(map[int][]ChapterRequirement, planned)
-	for _, r := range list {
-		for n := 1; n <= planned; n++ {
-			if r.covers(n) {
-				byChapter[n] = append(byChapter[n], ChapterRequirement{Requirement: r.Requirement, Scope: r.scope, Forbidden: r.universal})
-			}
+	for n := 1; n <= planned; n++ {
+		if covered := chapterRequirements(list, n); len(covered) != 0 {
+			byChapter[n] = covered
 		}
 	}
 	return byChapter
+}
+
+func chapterRequirements(list []requirement, number int) []ChapterRequirement {
+	var covered []ChapterRequirement
+	for _, r := range list {
+		if r.covers(number) {
+			covered = append(covered, ChapterRequirement{Requirement: r.Requirement, Scope: r.scope, Forbidden: r.universal})
+		}
+	}
+	return covered
 }
 
 // SatisfiedRequirements 是已兑现的要求 ID，与审阅闸门同一口径：作用域内任一有效裁定判过
@@ -633,4 +641,21 @@ func reviewOperationID(runID string, revision model.Revision, input model.Review
 		fmt.Fprintf(&identity, "prior\x00%s\x00%s\x00", finding.ChapterID, finding.Note)
 	}
 	return runQuickID(runID, "review", input.ChapterIDs[0], "r"+strconv.FormatInt(int64(revision), 10), model.Digest([]byte(identity.String()))[:8])
+}
+
+// verdictNotes 摘出裁定中全部发现的意见文本：pass 裁定的 note 级发现
+// 正是下一段规划应当吸收的反馈。
+func verdictNotes(verdict model.ReviewVerdict) []string {
+	var notes []string
+	for _, finding := range verdict.Findings {
+		notes = append(notes, finding.Note)
+	}
+	return notes
+}
+
+func premiseCheck(premise string) model.Requirement {
+	return model.Requirement{
+		ID: intentRequirementID("premise", 0, premise), Settle: true, RequireQuote: true,
+		Text: "只核验未被其他核验项覆盖的用户原话，如人物关系、视角、事件因果。已单列的时序、长线等只在对应项判定和挂 blocking，不能在本项重复判错。其余约定本窗口到期未兑现或提前泄露则判 violated，未到期且未泄露无需提前兑现。遵从用户后续调整，字数由宿主校验。",
+	}
 }

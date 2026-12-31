@@ -217,18 +217,13 @@ func (s *Query) snapshotFromProject(ctx context.Context, project projectdoc.Snap
 	if snapshot.Change, err = s.pendingChange(ctx, project); err != nil {
 		return WorkbenchSnapshot{}, err
 	}
-	verdicts, err := s.reviews.ListVerdicts(ctx, project)
+	verdicts, err := s.reviewState(ctx, project, &snapshot)
 	if err != nil {
 		return WorkbenchSnapshot{}, err
 	}
 	current := novel.CurrentVerdicts(verdicts)
 	if snapshot.Findings, snapshot.Adjudications, err = s.validFindings(ctx, project, current); err != nil {
 		return WorkbenchSnapshot{}, err
-	}
-	if hasRun {
-		if snapshot.Marks, err = s.reviews.Marks(ctx, project, run); err != nil {
-			return WorkbenchSnapshot{}, err
-		}
 	}
 	if snapshot.Milestones, err = s.milestones(ctx, project, snapshot.Run, marksAt(snapshot.Marks, current)); err != nil {
 		return WorkbenchSnapshot{}, err
@@ -252,6 +247,32 @@ func (s *Query) snapshotFromProject(ctx context.Context, project projectdoc.Snap
 		snapshot.Threads = compass.Threads
 	}
 	return snapshot, nil
+}
+
+// 一次刷新共用同一批裁定和修订记录，用户草案和待审批稿优先展示。
+func (s *Query) reviewState(ctx context.Context, project projectdoc.Snapshot, snapshot *WorkbenchSnapshot) ([]novel.StoredVerdict, error) {
+	if snapshot.Run == nil {
+		return s.reviews.ListVerdicts(ctx, project)
+	}
+	evidence, err := s.reviews.Evidence(ctx, project)
+	if err != nil {
+		return nil, err
+	}
+	policy := novel.Policy{}
+	snapshot.Marks, err = policy.Marks(project, *snapshot.Run, evidence)
+	if err != nil {
+		return nil, err
+	}
+	if d := snapshot.Decision; d != nil && !d.HasProposal {
+		held, err := policy.RepairHold(project, *snapshot.Run, evidence)
+		if err != nil {
+			return nil, err
+		}
+		if held != nil {
+			d.Held = held.Chapter.ID
+		}
+	}
+	return evidence.Verdicts, nil
 }
 
 // draftDecision 是用户草案的决定卡：照实描述它改了什么；基线已不是当前版本时过期。
@@ -289,8 +310,7 @@ func (s *Query) workbenchDecision(
 	}
 	decision := &PendingDecision{Reason: run.StateReason, Proposal: proposal, HasProposal: ok}
 	if !ok {
-		decision.Held, err = s.reviews.RepairHold(ctx, project, run)
-		return nil, decision, err
+		return nil, decision, nil
 	}
 	// 等待期间的漂移按 D51 判定：只有用户专属变化时候选可重定位、仍是当前稿件；
 	// 正文/规划/相干要求变过则基线过期，不解出章节候选（大纲不得标 ◐），由界面

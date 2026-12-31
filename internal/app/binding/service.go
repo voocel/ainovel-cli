@@ -50,9 +50,10 @@ type Selection struct {
 	Model      string `json:"model"`
 	Thinking   string `json:"thinking,omitempty"`
 	// ContextWindow 是模型的上下文窗口（token），模型清单里查不到为 0。
-	ContextWindow int  `json:"context_window,omitempty"`
-	Inherited     bool `json:"inherited,omitempty"` // 角色未覆盖，跟随默认
-	Bound         bool `json:"bound"`
+	ContextWindow int    `json:"context_window,omitempty"`
+	Inherited     bool   `json:"inherited,omitempty"`
+	InheritedFrom string `json:"inherited_from,omitempty"`
+	Bound         bool   `json:"bound"`
 }
 
 // Choice 是配置里一条可切换的「连接 / 模型」。
@@ -102,7 +103,7 @@ func (s *Service) bindLocked(config appconfig.Config) error {
 	return nil
 }
 
-// Binding 取角色此刻生效的模型，未覆盖的角色落到默认；还没有成功绑定时 ok=false。
+// Binding 取角色此刻生效的模型，还没有成功绑定时 ok=false。
 func (s *Service) Binding(role string) (models.Binding, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -112,8 +113,7 @@ func (s *Service) Binding(role string) (models.Binding, bool) {
 	return s.bound.For(role), true
 }
 
-// Use 让角色改用指定连接的模型；role 为空是默认绑定，connection 为空表示沿用当前
-// 连接（默认）或清除覆盖回到跟随默认（角色）。角色的思考强度保持不变。
+// Use 省略连接时沿用生效连接。连接和模型同时为空才清除角色覆盖。
 func (s *Service) Use(role, connection, model string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -134,9 +134,12 @@ func (s *Service) Use(role, connection, model string) error {
 		next = next.WithProvider(connection, model, pc)
 	case !prompt.KnownModelRole(role):
 		return fmt.Errorf("未知角色 %q，可选：%s", role, strings.Join(prompt.ModelRoles, "、"))
-	case connection == "":
+	case connection == "" && model == "":
 		next = next.WithoutRole(role)
 	default:
+		if connection == "" {
+			connection = resolveSelection(next, role).Connection
+		}
 		if model == "" {
 			return fmt.Errorf("模型不能为空")
 		}
@@ -167,7 +170,7 @@ func (s *Service) SetThinking(role, level string) error {
 	default:
 		rc, ok := next.Roles[role]
 		if !ok {
-			return fmt.Errorf("角色 %q 跟随默认，先为它指定模型", role)
+			return fmt.Errorf("请先为角色 %q 单独指定模型，再设置推理强度", role)
 		}
 		next = next.WithRole(role, rc.Provider, rc.Model, thinking)
 	}
@@ -214,21 +217,31 @@ func (s *Service) RemoveModel(connection, model string) error {
 func (s *Service) Current(role string) Selection {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	selection := Selection{Role: role, Connection: s.config.Provider, Model: s.config.Model, Thinking: s.config.Thinking}
-	if rc, ok := s.config.Roles[role]; ok && role != "" {
-		selection.Connection, selection.Model = rc.Provider, rc.Model
-		if rc.Thinking != "" {
-			selection.Thinking = rc.Thinking
-		}
-	} else if role != "" {
-		selection.Inherited = true
-	}
+	selection := resolveSelection(s.config, role)
 	if pc, err := s.config.Connection(selection.Connection); err == nil {
 		selection.Provider = pc.Type
 	}
 	selection.ContextWindow = s.facts.ContextWindow(selection.Provider, selection.Model)
 	selection.Bound = s.binder != nil && s.binder.Bound()
 	return selection
+}
+
+func ParentRole(role string) string { return models.ParentRole(role) }
+
+func resolveSelection(config appconfig.Config, role string) Selection {
+	v := Selection{Role: role, Connection: config.Provider, Model: config.Model, Thinking: config.Thinking}
+	key := models.ResolveRole(config.Roles, role)
+	if key != role {
+		v.Inherited, v.InheritedFrom = true, ParentRole(role)
+	}
+	if key != "" {
+		rc := config.Roles[key]
+		v.Connection, v.Model = rc.Provider, rc.Model
+		if rc.Thinking != "" {
+			v.Thinking = rc.Thinking
+		}
+	}
+	return v
 }
 
 // RefreshFacts 本地模型清单缺失或过期时联网更新，更新后重绑：之后开始的尝试按新清单
@@ -388,7 +401,9 @@ func (s *Service) build(config appconfig.Config) (models.Bindings, error) {
 		return models.Bindings{}, err
 	}
 	built := make(map[string]models.Binding)
-	bind := func(connection, model, thinking string) (models.Binding, error) {
+	bind := func(role string) (models.Binding, error) {
+		selection := resolveSelection(config, role)
+		connection, model, thinking := selection.Connection, selection.Model, selection.Thinking
 		key := connection + "\x00" + model + "\x00" + thinking
 		if binding, ok := built[key]; ok {
 			return binding, nil
@@ -407,21 +422,17 @@ func (s *Service) build(config appconfig.Config) (models.Bindings, error) {
 	}
 	bindings := models.Bindings{Roles: make(map[string]models.Binding, len(config.Roles))}
 	var err error
-	if bindings.Default, err = bind(config.Provider, config.Model, config.Thinking); err != nil {
+	if bindings.Default, err = bind(""); err != nil {
 		return models.Bindings{}, err
 	}
 	for role, rc := range config.Roles {
 		if !prompt.KnownModelRole(role) {
 			return models.Bindings{}, fmt.Errorf("未知角色 %q，可选：%s", role, strings.Join(prompt.ModelRoles, "、"))
 		}
-		thinking := rc.Thinking
-		if thinking == "" {
-			thinking = config.Thinking
-		}
 		if _, err := parseThinking(rc.Thinking); err != nil {
 			return models.Bindings{}, fmt.Errorf("角色 %q：%w", role, err)
 		}
-		if bindings.Roles[role], err = bind(rc.Provider, rc.Model, thinking); err != nil {
+		if bindings.Roles[role], err = bind(role); err != nil {
 			return models.Bindings{}, fmt.Errorf("角色 %q：%w", role, err)
 		}
 	}

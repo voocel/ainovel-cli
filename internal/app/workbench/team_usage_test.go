@@ -17,15 +17,18 @@ func TestTeamUsageSumsRolesAndTime(t *testing.T) {
 		{OperationID: "plan", Attempt: 1, Role: "architect", Model: "pro", State: model.OperationSucceeded,
 			Usage: model.Usage{Input: 100, Output: 10, CacheRead: 40, Cost: 0.2}, StartedAt: start, ActiveAt: start.Add(time.Minute)},
 		{OperationID: "write", Attempt: 1, Role: "writer", Model: "flash", State: model.OperationRunning,
-			Usage: model.Usage{Input: 50, Output: 5}, StartedAt: start.Add(2 * time.Minute), ActiveAt: start.Add(4 * time.Minute)},
+			CheckModel: "test/editor", CheckUsage: model.Usage{Input: 12, Output: 1, Cost: 0.25}, Usage: model.Usage{Input: 50, Output: 5, Cost: 0.25}, StartedAt: start.Add(2 * time.Minute), ActiveAt: start.Add(4 * time.Minute)},
 		{OperationID: "write", Attempt: 2, Role: "writer", State: model.OperationRunning, Live: true,
 			Usage: model.Usage{Input: 30, Output: 3}, StartedAt: start.Add(8 * time.Minute), ActiveAt: start.Add(9 * time.Minute)},
 	}, now)
-	if usage.Total != (model.Usage{Input: 180, Output: 18, CacheRead: 40, Cost: 0.2}) || usage.Worked != 5*time.Minute {
+	if usage.Total != (model.Usage{Input: 180, Output: 18, CacheRead: 40, Cost: 0.45}) || usage.Worked != 5*time.Minute {
 		t.Fatalf("total = %+v worked = %s", usage.Total, usage.Worked)
 	}
+	if usage.Checks["test/editor"] != (model.Usage{Input: 12, Output: 1, Cost: 0.25}) {
+		t.Fatalf("check usage: %+v", usage.Checks)
+	}
 	writer := usage.Roles["writer"]
-	if writer.Usage != (model.Usage{Input: 80, Output: 8}) || writer.Worked != 4*time.Minute || writer.Model != "flash" || writer.State != model.OperationRunning {
+	if writer.Usage != (model.Usage{Input: 68, Output: 7}) || writer.Worked != 4*time.Minute || writer.Model != "flash" || writer.State != model.OperationRunning {
 		t.Fatalf("writer = %+v", writer)
 	}
 	if architect := usage.Roles["architect"]; architect.Worked != time.Minute || architect.Model != "pro" || len(usage.Roles) != 2 {

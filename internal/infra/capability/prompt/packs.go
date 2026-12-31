@@ -26,6 +26,7 @@ func (packs PackStack) Context() model.PackContext {
 type PackPreview struct {
 	Worker  string            `json:"worker"`
 	Context model.PackContext `json:"context,omitzero"`
+	Checks  []BoundCheck      `json:"checks,omitempty"`
 	Sources []Source          `json:"sources"`
 	Blocks  []block           `json:"blocks"`
 }
@@ -40,6 +41,7 @@ func (packs PackStack) Preview(worker string) (PackPreview, error) {
 		}
 		slots = profile.PromptSlots
 		preview.Context = packs.Context()
+		preview.Checks = packs.checks(slots)
 	}
 	blocks, sources, err := compilePacks(packs, slots)
 	if err != nil {
@@ -51,10 +53,40 @@ func (packs PackStack) Preview(worker string) (PackPreview, error) {
 	return preview, nil
 }
 
+func (packs PackStack) checks(slots []Slot) []BoundCheck {
+	var out []BoundCheck
+	for _, p := range packs {
+		for _, c := range p.Manifest.Checks {
+			var slot Slot
+			switch c.At {
+			case model.CheckPlan:
+				slot = SlotArchitectStoryDesign
+			case model.CheckChapter, model.CheckRevision:
+				slot = SlotWriterChapterDraft
+			case model.CheckRange:
+				slot = SlotEditorStoryReview
+			}
+			if !slices.Contains(slots, slot) {
+				continue
+			}
+			c.Inputs = slices.Sorted(slices.Values(c.Inputs))
+			c.When.Chapters = slices.Sorted(slices.Values(c.When.Chapters))
+			if c.When.EveryChapters != nil {
+				c.When.EveryChapters = new(*c.When.EveryChapters)
+			}
+			out = append(out, BoundCheck{PackCheck: c, Pack: p.Manifest.ID, Version: p.Manifest.Version, Revision: p.Revision})
+		}
+	}
+	return out
+}
+
 func compilePacks(packs PackStack, slots []Slot) ([]block, []Source, error) {
 	seen := make(map[string]bool)
 	start := make(map[string]int)
 	for i, pack := range packs {
+		if err := model.ValidatePackChecks(pack.Manifest.Checks); err != nil {
+			return nil, nil, fmt.Errorf("pack %q: %w", pack.Manifest.ID, err)
+		}
 		if seen[pack.Manifest.ID] {
 			return nil, nil, fmt.Errorf("duplicate pack %q: %w", pack.Manifest.ID, model.ErrInvalid)
 		}

@@ -116,6 +116,7 @@ func TestDesignPackFromNotes(t *testing.T) {
 	const answer = `{"name":"延迟揭晓","category":"技法","description":"以物件建立悬念",
 	"rules":[],"methods":[{"slot":"writer.chapter_draft","instruction":"先呈现物件的异常，再推迟解释"}],
 	"prioritize":["character_knowledge"],"focus":["读者何时首次看到异常？"],
+ "checks":[{"id":"clue","name":"线索","at":"chapter.submit","when":{"chapters":[],"every_chapters":3,"arc_end":false},"inputs":["chapter"],"prompt":"核对可见的线索。"}],
 	"observations":[{"source":1,"anchor":"门把上挂着一枚铜环","lesson":"物件先于解释出现"}]}`
 	bad := strings.ReplaceAll(answer, "门把上挂着一枚铜环", "虚构的证据")
 	briefOnly, _, _ := strings.Cut(answer, `"observations":`)
@@ -126,7 +127,7 @@ func TestDesignPackFromNotes(t *testing.T) {
 	if err := os.WriteFile(source, []byte("我的阅读笔记\r\n门把上挂着一枚铜环。"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := resource.GeneratePackCommand{ID: "my-craft", Dir: filepath.Join(root, "craft"), Brief: "提炼悬念手法", SourceFiles: []string{source}}
+	cmd := resource.GeneratePackCommand{ID: "my-craft", Dir: filepath.Join(root, "craft"), Brief: "提炼悬念手法，独立核对线索", SourceFiles: []string{source}}
 	result, err := app.Resources.GeneratePack(ctx, cmd)
 	if err != nil {
 		t.Fatal(err)
@@ -142,7 +143,7 @@ func TestDesignPackFromNotes(t *testing.T) {
 		t.Fatalf("draft auto-installed: %v", err)
 	}
 	preview, err := app.Resources.PreviewPack(ctx, nil, cmd.Dir, "writer.compose")
-	if err != nil || len(preview.Blocks) != 1 || len(preview.Context.Prioritize) != 1 {
+	if err != nil || len(preview.Blocks) != 1 || len(preview.Context.Prioritize) != 1 || len(preview.Checks) != 1 || preview.Checks[0].Prompt != "核对可见的线索。" || preview.Checks[0].When.Matches(2, false) {
 		t.Fatalf("preview: %+v, %v", preview, err)
 	}
 	if _, err := app.Resources.GeneratePack(ctx, cmd); !errors.Is(err, os.ErrExist) || len(provider.Requests()) != 1 {
@@ -178,7 +179,7 @@ func TestDesignPackFromBook(t *testing.T) {
 	if err != nil || book.Headings != 17 || book.Calls() != 21 {
 		t.Fatalf("scan: %d headings, %d calls, %v", book.Headings, book.Calls(), err)
 	}
-	const draft = `{"name":"呼应","category":"技法","description":"首尾呼应","rules":["开场设疑"],"methods":[],"prioritize":[],"focus":["旧事如何回响？"],"observations":[]}`
+	const draft = `{"name":"呼应","category":"技法","description":"首尾呼应","rules":["开场设疑"],"methods":[],"prioritize":[],"focus":["旧事如何回响？"],"checks":[],"observations":[]}`
 	replies = append(replies,
 		litellmtest.Text(`{"insights":[{"technique":"留白","evidence":[1,16]}]}`),
 		litellmtest.Text(`{"insights":[{"technique":"揭晓","evidence":[1]}]}`),

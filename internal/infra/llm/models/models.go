@@ -103,10 +103,28 @@ type Bindings struct {
 	Roles   map[string]Binding
 }
 
-// For 取角色的绑定，未覆盖的角色落到默认。
+// ParentRole 指定未单独配置时跟随的角色，空串指全局默认。
+func ParentRole(role string) string {
+	if role == "reviser" {
+		return "writer"
+	}
+	return ""
+}
+
+// ResolveRole 供配置显示和运行时共用。返回实际提供覆盖的角色，空串表示全局默认。
+func ResolveRole[T any](roles map[string]T, role string) string {
+	for ; role != ""; role = ParentRole(role) {
+		if _, ok := roles[role]; ok {
+			return role
+		}
+	}
+	return ""
+}
+
+// For 取角色的生效绑定。
 func (b Bindings) For(role string) Binding {
-	if binding, ok := b.Roles[role]; ok {
-		return binding
+	if key := ResolveRole(b.Roles, role); key != "" {
+		return b.Roles[key]
 	}
 	return b.Default
 }

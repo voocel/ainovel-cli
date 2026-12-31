@@ -12,8 +12,8 @@ import (
 // schemaVersion 是当前的库结构版本。表结构或存储的 JSON 载荷每变一次升一版（v8：执行记录
 // 拆成尝试摘要与对话记录，D72；v9：主编对话，D74；v10：章节标题只在计划节点、提案带来源，
 // D77；v11：罗盘与章节计划带长线、章节计划必有转折，D91/D92；v12：篇幅由蓝图收官推出，
-// 罗盘只装方向，蓝图只装展开到章的结构，D98）。
-const schemaVersion = 12
+// 罗盘只装方向，蓝图只装展开到章的结构，D98；v13：独立核对用量按尝试单列）。
+const schemaVersion = 13
 
 // frozenSchemaVersion 是定版冻结的基线（D93）：从它起每一版都附迁移，打开旧库时逐版升上来。
 const frozenSchemaVersion = 11
@@ -21,6 +21,7 @@ const frozenSchemaVersion = 11
 // migrations[v] 把 v 版的库升到 v+1 版，在一个事务里执行。
 var migrations = map[int]func(context.Context, *sql.Tx) error{
 	11: migrateV11,
+	12: migrateV12,
 }
 
 // unsupportedSchema 说明库结构版本不符以及怎样处理：比程序新的库是新版程序写的，升级程序
@@ -253,6 +254,7 @@ var schema = []string{
 		PRIMARY KEY (operation_id, attempt),
 		FOREIGN KEY (operation_id) REFERENCES operations (id)
 	) STRICT`,
+	checkUsageSchema,
 	// 对话记录（D72）：续跑恢复与诊断的原始材料，任务不会再执行后可回收。
 	`CREATE TABLE operation_transcripts (
 		operation_id TEXT NOT NULL,
