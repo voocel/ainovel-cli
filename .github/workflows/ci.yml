@@ -40,9 +40,15 @@ jobs:
         run: go vet ./...
 
       - name: Test
+        shell: bash
         env:
           GOWORK: "off"
-        run: go test -buildvcs=false -count=1 ./...
+        run: |
+          set -o pipefail
+          go test -buildvcs=false -count=1 ./... | awk '
+            { print }
+            /^--- FAIL: Test/ { print "::error title=Go test failed::" $3 }
+          '
 
       - name: Race test critical state paths
         if: runner.os == 'Linux'
