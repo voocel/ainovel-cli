@@ -176,12 +176,21 @@ func TestUpdatePendingProposalKeepsTheSubmission(t *testing.T) {
 		t.Fatalf("claim: %v", err)
 	}
 	approved := testChange("op-proposal", target, 1, intent("凡人修仙，逆天改命"))
-	approved.OperationID = claimed.ID
+	decidedAt := start.Add(time.Second)
+	approved.OperationID, approved.CreatedAt, approved.DecidedAt = claimed.ID, start, &decidedAt
 	relocated := pendingTestProposal(approved)
 	original := relocated
 	original.BaseRevision = 0
 	if _, err := s.SaveProposal(ctx, original); err != nil {
 		t.Fatalf("save proposal: %v", err)
+	}
+	stale := approved
+	stale.BaseRevision = original.BaseRevision
+	if _, err := s.CommitExecutionProposal(ctx, stale, claimed.Attempt); !errors.Is(err, model.ErrRevisionConflict) {
+		t.Fatalf("stale commit error = %v, want model.ErrRevisionConflict", err)
+	}
+	if op, err := s.GetOperation(ctx, claimed.ID); err != nil || op.State != model.OperationRunning || op.LeaseOwner != claimed.LeaseOwner {
+		t.Fatalf("failed commit must preserve running operation: %+v, %v", op, err)
 	}
 	if err := s.UpdatePendingProposal(ctx, relocated, claimed.Attempt+1, start); !errors.Is(err, model.ErrStateConflict) {
 		t.Fatalf("foreign attempt relocation err = %v, want model.ErrStateConflict", err)

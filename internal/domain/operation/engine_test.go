@@ -13,10 +13,11 @@ import (
 	"github.com/voocel/ainovel-cli/internal/infra/store"
 )
 
-func TestRunNextRecoversCommittedProposalWithoutExecutingAgain(t *testing.T) {
+func TestExecutionCommitLeavesNoOperationToRecover(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 8, 18, 12, 0, 0, 0, time.UTC)
-	authorityStore, err := store.Open(ctx, filepath.Join(t.TempDir(), "ainovel.db"))
+	path := filepath.Join(t.TempDir(), "ainovel.db")
+	authorityStore, err := store.Open(ctx, path)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -76,23 +77,36 @@ func TestRunNextRecoversCommittedProposalWithoutExecutingAgain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("approve operation proposal: %v", err)
 	}
-	if _, err := changeEngine.CommitExecution(ctx, proposal, running.Attempt); err != nil {
-		t.Fatalf("commit operation proposal: %v", err)
+	committed, err := changeEngine.CommitExecution(ctx, proposal, running.Attempt)
+	if err != nil || committed.NewRevision != 2 {
+		t.Fatalf("commit operation proposal: revision %d, %v", committed.NewRevision, err)
 	}
-	if _, err := authorityStore.RecoverExpiredOperations(ctx, now.Add(2*time.Minute)); err != nil {
-		t.Fatalf("recover crashed operation: %v", err)
+	// 提交返回即模拟进程退出，不给引擎额外收尾的机会。
+	if err := authorityStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := store.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	recovered, err := reopened.RecoverExpiredOperations(ctx, now.Add(2*time.Minute))
+	if err != nil || len(recovered) != 0 {
+		t.Fatalf("recovered committed operations = %v, %v", recovered, err)
+	}
+	op, err := reopened.GetOperation(ctx, running.ID)
+	if err != nil || op.State != model.OperationSucceeded || op.LeaseOwner != "" || op.LeaseUntil != nil {
+		t.Fatalf("committed operation = %#v, %v", op, err)
+	}
+	attempts, err := reopened.ListOperationAttempts(ctx, running.ID)
+	if err != nil || len(attempts) != 1 || attempts[0].Outcome != model.OperationSucceeded || attempts[0].LeaseExpired {
+		t.Fatalf("attempts = %#v, %v", attempts, err)
 	}
 
 	executor := &neverExecutor{}
-	result, err := NewEngine(authorityStore, change.New(authorityStore)).RunNext(ctx, []Executor{executor}, "worker-after-crash", time.Minute, now.Add(3*time.Minute))
-	if err != nil {
-		t.Fatalf("resume operation: %v", err)
-	}
-	if executor.called {
-		t.Fatal("executor ran again after its proposal was already committed")
-	}
-	if result.Operation.State != model.OperationSucceeded || result.ChangeSet == nil || result.ChangeSet.NewRevision != 2 {
-		t.Fatalf("result = %#v", result)
+	_, err = NewEngine(reopened, change.New(reopened)).RunNext(ctx, []Executor{executor}, "worker-after-crash", time.Minute, now.Add(3*time.Minute))
+	if !errors.Is(err, model.ErrNotFound) || executor.called {
+		t.Fatalf("expected empty queue after commit, got %v", err)
 	}
 }
 

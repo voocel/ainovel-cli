@@ -397,7 +397,7 @@ func (e *Engine) adjudicate(
 	if err != nil {
 		return e.settle(ctx, operation, err, now)
 	}
-	succeeded, err := e.conclude(ctx, operation, model.OperationSucceeded, "", now)
+	succeeded, err := e.store.GetOperation(ctx, operation.ID)
 	return RunResult{Operation: succeeded, ChangeSet: &committed}, err
 }
 

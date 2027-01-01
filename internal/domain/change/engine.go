@@ -138,8 +138,7 @@ func (e *Engine) Commit(ctx context.Context, approved model.Proposal) (model.Cha
 	return e.store.CommitProposal(ctx, ready)
 }
 
-// CommitExecution 提交执行实例自动批准的提案：校验与授权同 Commit，落库时在同一事务内
-// 确认 attempt 仍是 approved.OperationID 的当前执行（D42）。
+// CommitExecution 提交自动批准的提案，同时将当前执行和任务标记为成功（D42）。
 func (e *Engine) CommitExecution(ctx context.Context, approved model.Proposal, attempt int) (model.ChangeSet, error) {
 	ready, err := e.prepareCommit(ctx, approved)
 	if err != nil {

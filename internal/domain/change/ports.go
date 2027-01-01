@@ -7,7 +7,7 @@ import (
 	"github.com/voocel/ainovel-cli/internal/domain/model"
 )
 
-// Store 定义提交机制需要的持久化契约；实现必须保证执行归属检查与写入原子化。
+// Store 定义提交机制需要的持久化契约。任务提案的归属检查、变更提交和任务成功必须原子完成。
 type Store interface {
 	CommitExecutionProposal(ctx context.Context, proposal model.Proposal, attempt int) (model.ChangeSet, error)
 	CommitProposal(ctx context.Context, proposal model.Proposal) (model.ChangeSet, error)

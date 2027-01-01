@@ -200,9 +200,11 @@ func (s *Store) CommitProposal(ctx context.Context, proposal model.Proposal) (mo
 	return s.commitProposal(ctx, proposal, 0)
 }
 
-// CommitExecutionProposal 是执行侧的自动提交路径（D42）：归属检查与 ChangeSet 写入在同一
-// 事务内完成，任务已取消或执行已被接替时提交被拒；分成两步会让取消落在缝隙里。
+// CommitExecutionProposal 在同一事务内提交变更并结束当前执行（D42）。
 func (s *Store) CommitExecutionProposal(ctx context.Context, proposal model.Proposal, attempt int) (model.ChangeSet, error) {
+	if attempt <= 0 || proposal.OperationID == "" {
+		return model.ChangeSet{}, fmt.Errorf("operation id and execution attempt are required: %w", model.ErrInvalid)
+	}
 	return s.commitProposal(ctx, proposal, attempt)
 }
 
@@ -248,17 +250,14 @@ func (s *Store) commitProposal(ctx context.Context, proposal model.Proposal, att
 		return model.ChangeSet{}, fmt.Errorf("proposal %q has invalid state %q: %w", proposal.ID, stored.ApprovalState, model.ErrStateConflict)
 	}
 
-	switch {
-	case attempt > 0:
-		if err := assertActiveAttempt(ctx, tx, proposal.OperationID, attempt); err != nil {
-			return model.ChangeSet{}, err
+	if proposal.OperationID != "" {
+		from := model.OperationAwaitingApproval
+		if attempt > 0 {
+			from = model.OperationRunning
 		}
-	case proposal.OperationID != "" && stored.ApprovalState == model.ApprovalPending:
-		if _, err := transitionOperationTx(ctx, tx, proposal.OperationID,
-			model.OperationAwaitingApproval, model.OperationSucceeded, "", "", *proposal.DecidedAt, 0); errors.Is(err, model.ErrStateConflict) {
-			return model.ChangeSet{}, fmt.Errorf("operation %q no longer awaits approval: %w", proposal.OperationID, model.ErrStateConflict)
-		} else if err != nil {
-			return model.ChangeSet{}, err
+		if _, err := transitionOperationTx(ctx, tx, proposal.OperationID, from, model.OperationSucceeded,
+			"", "", *proposal.DecidedAt, attempt); err != nil {
+			return model.ChangeSet{}, fmt.Errorf("commit operation %q from %s (attempt %d): %w", proposal.OperationID, from, attempt, err)
 		}
 	}
 	committed, err := commitProposalTx(ctx, tx, proposal, changeDigest)
