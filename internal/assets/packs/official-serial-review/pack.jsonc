@@ -1,0 +1,50 @@
+{
+  "id": "official-serial-review",
+  "version": "2",
+  "name": "长篇阶段审阅",
+  "category": "审阅",
+  "description": "第 1、3 章检查开篇，每 10 章核对选择与代价，弧末审阅时核对兑现。命中时额外调用编辑模型。",
+  "checks": [
+    {
+      "id": "opening",
+      "name": "开篇吸引力",
+      "at": "chapter.submit",
+      "when": {
+        "chapters": [
+          1,
+          3
+        ]
+      },
+      "inputs": [
+        "chapter"
+      ],
+      "prompt": "checks/opening.md"
+    },
+    {
+      "id": "choice",
+      "name": "选择与代价",
+      "at": "chapter.submit",
+      "when": {
+        "every_chapters": 10
+      },
+      "inputs": [
+        "chapter"
+      ],
+      "prompt": "checks/choice.md"
+    },
+    {
+      "id": "arc-close",
+      "name": "弧末兑现",
+      "at": "range.review",
+      "when": {
+        "arc_end": true
+      },
+      "inputs": [
+        "chapters",
+        "foreshadowing",
+        "review_findings"
+      ],
+      "prompt": "checks/arc-close.md"
+    }
+  ]
+}

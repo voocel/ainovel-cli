@@ -1,0 +1,16 @@
+{
+  "id": "official-causality",
+  "version": "1",
+  "name": "章纲因果核对",
+  "category": "审阅",
+  "description": "规划时额外调用编辑，核对时间、资源和人物动机能否支撑关键选择。",
+  "checks": [
+    {
+      "id": "choice",
+      "name": "选择是否成立",
+      "at": "plan.submit",
+      "inputs": ["changed_plans"],
+      "prompt": "checks/choice.md"
+    }
+  ]
+}

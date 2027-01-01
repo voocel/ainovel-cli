@@ -1,0 +1,23 @@
+{
+  "id": "official-cultivation",
+  "version": "1",
+  "name": "玄幻修仙",
+  "category": "题材",
+  "description": "追踪境界、资源与代价，让突破有据可循。",
+  "prompts": {
+    "architect.story_design": "story_design.md",
+    "writer.chapter_draft": "chapter_draft.md"
+  },
+  "context": {
+    "prioritize": [
+      "state.realm",
+      "world_rules",
+      "relationships"
+    ]
+  },
+  "review": {
+    "focus": [
+      "这次胜负是否遵守已写明的能力边界，资源是否有来源和去向？"
+    ]
+  }
+}

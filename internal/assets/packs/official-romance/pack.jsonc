@@ -1,0 +1,22 @@
+{
+  "id": "official-romance",
+  "version": "1",
+  "name": "都市情感",
+  "category": "题材",
+  "description": "用日常处境、边界与承诺推动关系变化。",
+  "prompts": {
+    "architect.story_design": "story_design.md",
+    "writer.chapter_draft": "chapter_draft.md"
+  },
+  "context": {
+    "prioritize": [
+      "relationships",
+      "character_knowledge"
+    ]
+  },
+  "review": {
+    "focus": [
+      "人物的关系转折是否有可观察的行动支撑，各自的生活目标是否仍成立？"
+    ]
+  }
+}

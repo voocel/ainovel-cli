@@ -1,0 +1,83 @@
+package model
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+)
+
+// 授权与审批里的创作领域判定（§5.4 / D64）：Change Engine 只执行机制（用户专属、
+// Ownership 控制、审批策略、合规证据），哪些内容变化需要用户、什么算重大变化由这里回答。
+
+// RequiresUser 返回 AI 变更即使在 auto 档下也必须由用户裁决的原因，空串表示无需：
+//   - Intent 只装用户的原话（D25/D70）：AI 的任何改动都等用户裁决；
+//   - 删除故事罗盘：方向没了，后面的规划无从谈起。
+func RequiresUser(proposal Proposal) string {
+	for _, patch := range proposal.Patches {
+		switch {
+		case patch.Document.Kind == DocumentIntent:
+			return "intent changes require user approval"
+		case patch.Document.Kind == DocumentCompass && patch.Operation != PatchPut:
+			return "removing the compass requires user approval"
+		}
+	}
+	return ""
+}
+
+// ComplianceApplies 报告提案是否受在途 locked/guided 约束的独立语义合规检查：约束作用于
+// AI 写下的正文（D14），不含正文的提案按控制级别直接走授权。
+func ComplianceApplies(proposal Proposal) bool {
+	return slices.ContainsFunc(proposal.Patches, func(patch Patch) bool {
+		return patch.Document.Kind == DocumentManuscript
+	})
+}
+
+// DefaultControl 是没有 Ownership 规则时文档的控制级别：用户亲笔的章节默认 locked
+// （D34），其余 open。
+func DefaultControl(ref DocumentRef, base DocumentSet) (ControlLevel, error) {
+	document, exists := base[ref.Key()]
+	if !exists || ref.Kind != DocumentManuscript {
+		return ControlOpen, nil
+	}
+	var chapter ManuscriptChapter
+	if err := json.Unmarshal(document.Content, &chapter); err != nil {
+		return "", fmt.Errorf("decode chapter author for %q: %w", ref.Key(), err)
+	}
+	if chapter.Author == AuthorUser {
+		return ControlLocked, nil
+	}
+	return ControlOpen, nil
+}
+
+// IsMilestone 判定变化的重大性（§5.4）：Intent 与 Ownership 的变化、删除或跨章改动
+// Canon、删除蓝图节点、增改卷与弧都是 milestone。例行推进——章节正文与随章提交的
+// Canon Delta——不是，否则 milestone 塌缩为 manual、中间档消失。
+func IsMilestone(proposal Proposal) bool {
+	chapters := manuscriptPuts(proposal.Patches)
+	for _, patch := range proposal.Patches {
+		switch patch.Document.Kind {
+		case DocumentOwnership, DocumentIntent:
+			return true
+		case DocumentCanon:
+			if patch.Operation == PatchDelete {
+				return true
+			}
+			var fact CanonFact
+			if json.Unmarshal(patch.Content, &fact) != nil {
+				return true
+			}
+			if _, routine := chapters[fact.SourceChapterID]; !routine {
+				return true
+			}
+		case DocumentPlan:
+			if patch.Operation == PatchDelete {
+				return true
+			}
+			var node PlanNode
+			if json.Unmarshal(patch.Content, &node) == nil && (node.Kind == PlanVolume || node.Kind == PlanArc) {
+				return true
+			}
+		}
+	}
+	return false
+}

@@ -1,111 +1,42 @@
 package tui
 
 import (
-	"context"
 	"fmt"
-	"strconv"
+	"path/filepath"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
-
-	"github.com/voocel/ainovel-cli/internal/host"
-	"github.com/voocel/ainovel-cli/internal/host/exp"
+	tea "charm.land/bubbletea/v2"
+	"github.com/voocel/ainovel-cli/internal/app/novel"
 )
 
-// exportDoneMsg 是 /export 命令的最终结果。
-//
-// 不像 /import 走事件流：导出是同步本地 IO，没有中间进度可言；
-// 在 goroutine 里跑完后一次性回投这条消息。
 type exportDoneMsg struct {
-	result *exp.Result
+	gen    int
+	result novel.ExportResult
 	err    error
 }
 
-// startExport 解析参数并返回 tea.Cmd。
-// 真正的导出在 tea.Cmd 里跑（避免阻塞 UI），完成后投递 exportDoneMsg。
-func startExport(rt *host.Host, args []string) (tea.Cmd, error) {
-	opts, err := parseExportArgs(args)
-	if err != nil {
-		return nil, err
+// submitExport 导出已确认正文（/export <路径>）：格式由扩展名决定，已有文件不覆盖。
+func (m model) submitExport(path string) (tea.Model, tea.Cmd) {
+	if m.bench.exporting {
+		m.bench.notice = "正在导出，请稍候"
+		return m, nil
 	}
-	return func() tea.Msg {
-		res, err := rt.Export(context.Background(), opts)
-		return exportDoneMsg{result: res, err: err}
-	}, nil
-}
-
-// parseExportArgs 解析 `/export [path] [from=N] [to=M] [--overwrite]`。
-//
-// 位置参数：最多一个，作为输出路径；缺省由 exp.Run 决定（{novelDir}/{BookMetadata.Title}.txt）。
-func parseExportArgs(args []string) (exp.Options, error) {
-	var opts exp.Options
-	for _, a := range args {
-		if a == "--overwrite" {
-			opts.Overwrite = true
-			continue
-		}
-		if k, v, ok := strings.Cut(a, "="); ok {
-			switch strings.ToLower(k) {
-			case "from":
-				n, err := strconv.Atoi(v)
-				if err != nil || n < 0 {
-					return exp.Options{}, fmt.Errorf("from 需为非负整数：%q", v)
-				}
-				opts.From = n
-			case "to":
-				n, err := strconv.Atoi(v)
-				if err != nil || n < 0 {
-					return exp.Options{}, fmt.Errorf("to 需为非负整数：%q", v)
-				}
-				opts.To = n
-			default:
-				return exp.Options{}, fmt.Errorf("未知参数 %q（支持：from / to）", k)
-			}
-			continue
-		}
-		if strings.HasPrefix(a, "-") {
-			return exp.Options{}, fmt.Errorf("未知 flag %q", a)
-		}
-		if opts.OutPath != "" {
-			return exp.Options{}, fmt.Errorf("仅支持一个路径参数：%q", a)
-		}
-		opts.OutPath = a
+	if len(m.bench.snap.Manuscript) == 0 {
+		m.bench.notice = "暂无已确认正文，先批准稿件后再导出"
+		return m, nil
 	}
-	return opts, nil
-}
-
-// formatExportSuccess 把 Result 渲染成事件 Summary。
-func formatExportSuccess(res *exp.Result) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "✓ 已导出 %d 章 / %s 到 %s", res.Chapters, humanBytes(res.Bytes), res.Path)
-	if n := len(res.Skipped); n > 0 {
-		fmt.Fprintf(&b, "（跳过 %d 章未完成：%s）", n, briefIntList(res.Skipped, 5))
+	format := strings.ToLower(strings.TrimPrefix(filepath.Ext(path), "."))
+	if format != "txt" && format != "epub" {
+		m.bench.err = "用法：/export 文件路径，以 .txt 或 .epub 结尾"
+		return m, nil
 	}
-	return b.String()
-}
-
-func humanBytes(n int) string {
-	switch {
-	case n < 1024:
-		return fmt.Sprintf("%d B", n)
-	case n < 1024*1024:
-		return fmt.Sprintf("%.1f KB", float64(n)/1024)
-	default:
-		return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+	api, ctx, gen := m.api, m.ctx, m.bench.gen
+	command := novel.ExportCommand{ProjectID: m.bench.projectID, Revision: m.bench.snap.Revision, Path: path, Format: format}
+	m.bench.exporting = true
+	m.bench.err = ""
+	m.bench.notice = fmt.Sprintf("正在导出 %s…", strings.ToUpper(format))
+	return m, func() tea.Msg {
+		result, err := api.Novels.Export(ctx, command)
+		return exportDoneMsg{gen: gen, result: result, err: err}
 	}
-}
-
-func briefIntList(xs []int, max int) string {
-	if len(xs) == 0 {
-		return ""
-	}
-	parts := make([]string, 0, len(xs))
-	for i, x := range xs {
-		if i >= max {
-			parts = append(parts, "...")
-			break
-		}
-		parts = append(parts, strconv.Itoa(x))
-	}
-	return strings.Join(parts, ",")
 }
