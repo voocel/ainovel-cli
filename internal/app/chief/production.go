@@ -14,12 +14,13 @@ import (
 // 沿用；Extend 是完本后续写。Intent 非空时先以它建书（向导完善设定），Premise 与 Approval
 // 随建书给出。
 type WriteParams struct {
-	Packs    []model.ProjectPackRef
-	Chapters int
-	Extend   bool
-	Premise  string
-	Approval model.ApprovalPolicy
-	Intent   *model.Intent
+	Packs      []model.ProjectPackRef
+	Chapters   int
+	Extend     bool
+	Premise    string
+	Approval   model.ApprovalPolicy
+	PauseAfter model.PlanNodeKind
+	Intent     *model.Intent
 }
 
 // DriveEnd 是一次推进的落点：推进到完成、需要等待，或被打断、出错。
@@ -157,7 +158,7 @@ func (s *Service) command(ctx context.Context, projectID, userID string, params 
 	}
 	return novel.QuickWriteCommand{
 		ProjectID: projectID, UserID: userID, Premise: premise,
-		Chapters: params.Chapters, Extend: params.Extend, Approval: params.Approval,
+		Chapters: params.Chapters, Extend: params.Extend, Approval: params.Approval, PauseAfter: params.PauseAfter,
 		WorkerID: "desk-" + userID, CreatedAt: time.Now().UTC(),
 	}, nil
 }

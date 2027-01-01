@@ -72,6 +72,29 @@ func TestQuickWriteUsesSamePersistentOperationPipelineAndResumesIdempotently(t *
 	}
 }
 
+func TestQuickWritePausesBeforeEachNewArc(t *testing.T) {
+	api := newQuickTestApp(t, &scriptedQuickExecutor{now: testTime(), arcs: true, batch: 2})
+	cmd := novelapp.QuickWriteCommand{
+		ProjectID: "arc-book", UserID: "author", Premise: "邮差追索身份", Chapters: 5,
+		PauseAfter: model.PlanArc, WorkerID: "writer", CreatedAt: testTime(),
+	}
+	for _, count := range []int{2, 4, 5} {
+		result, err := api.Novels.QuickWrite(t.Context(), cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := model.RunWaitingUser
+		if count == cmd.Chapters {
+			want = model.RunCompleted
+		}
+		if result.RunState != want || len(result.Chapters) != count || result.WaitingOperationID != "" {
+			t.Fatalf("after %d chapters: %+v", count, result)
+		}
+		cmd.PauseAfter = ""
+		cmd.CreatedAt = cmd.CreatedAt.Add(time.Hour)
+	}
+}
+
 func TestQuickWriteManualApprovalWaitsForUserAndResumes(t *testing.T) {
 	ctx := context.Background()
 	executor := &scriptedQuickExecutor{now: testTime()}

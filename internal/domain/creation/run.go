@@ -63,6 +63,8 @@ type Step struct {
 	Wait string
 	Done string
 	Fail string
+	// ResumeGoal 与等待状态一起保存，续跑时从该目标继续。
+	ResumeGoal *model.CreationRunGoal
 }
 
 // Validate rejects ambiguous or empty decisions before the driver performs work.
@@ -75,6 +77,9 @@ func (s Step) Validate() error {
 		if reason != "" {
 			count++
 		}
+	}
+	if s.ResumeGoal != nil && s.Wait == "" {
+		return fmt.Errorf("only a wait decision can set a resume goal: %w", model.ErrInvalid)
 	}
 	if count != 1 {
 		return fmt.Errorf("goal decision must contain exactly one of work, wait, done, fail: %w", model.ErrInvalid)
@@ -217,7 +222,15 @@ func (s *Coordinator) drive(
 			} else if next.Fail != "" {
 				state, reason = model.RunFailed, next.Fail
 			}
-			settled, err := s.store.SettleCreationRun(ctx, run, decision.Revision, state, reason, clock.next())
+			if goal := next.ResumeGoal; goal != nil {
+				if goal.Kind != run.Goal.Kind {
+					return Outcome{}, fmt.Errorf("invalid resume goal: %w", model.ErrInvalid)
+				}
+				if err := deriver.ValidateGoal(goal.Payload); err != nil {
+					return Outcome{}, err
+				}
+			}
+			settled, err := s.store.SettleCreationRun(ctx, run, decision.Revision, state, reason, next.ResumeGoal, clock.next())
 			if errors.Is(err, model.ErrRevisionConflict) || errors.Is(err, model.ErrStateConflict) {
 				continue // Source, goal or user control changed before the atomic write.
 			}

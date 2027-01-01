@@ -221,7 +221,7 @@ func (h homeState) chips() []composerChip {
 	}
 	return []composerChip{
 		{focusLength, "篇幅", length[h.choice(focusLength)], "▾"},
-		{focusApproval, "推进", workbench.ApprovalLabel(h.approval), "▾"},
+		{focusApproval, "推进", h.advanceOption.label(), "▾"},
 		{focusSettings, "设定", settings, "›"},
 		{focusPacks, "创作包", packs, "›"},
 	}
@@ -289,9 +289,9 @@ func (h homeState) choices(focus int) (labels, notes []string) {
 		}
 		return []string{"AI 决定", fixed}, []string{"篇幅与终局由 AI 按故事容量决定，写到合适处收官", note}
 	}
-	for _, policy := range approvalOrder {
-		labels = append(labels, workbench.ApprovalLabel(policy))
-		notes = append(notes, approvalNote(policy))
+	for _, option := range advanceOptions {
+		labels = append(labels, option.label())
+		notes = append(notes, option.note())
 	}
 	return labels, notes
 }
@@ -304,7 +304,7 @@ func (h homeState) choice(focus int) int {
 		}
 		return 0
 	}
-	return slices.Index(approvalOrder, h.approval)
+	return slices.Index(advanceOptions, h.advanceOption)
 }
 
 func (h *homeState) choose(focus, option int) {
@@ -312,7 +312,7 @@ func (h *homeState) choose(focus, option int) {
 	case focusLength:
 		h.fixed = option == 1
 	case focusApproval:
-		h.approval = approvalOrder[option]
+		h.advanceOption = advanceOptions[option]
 	}
 }
 
@@ -386,9 +386,25 @@ func premiseView(input textarea.Model, surface lipgloss.Style) []string {
 	return rows
 }
 
-// approvalNote 说清每种推进方式会在哪里停下来等你（§5.4）。
-func approvalNote(policy domainmodel.ApprovalPolicy) string {
-	switch policy {
+func (o advanceOption) label() string {
+	switch o.pauseAfter {
+	case domainmodel.PlanArc:
+		return "逐弧审读"
+	case domainmodel.PlanVolume:
+		return "逐卷审读"
+	default:
+		return workbench.ApprovalLabel(o.approval)
+	}
+}
+
+func (o advanceOption) note() string {
+	switch o.pauseAfter {
+	case domainmodel.PlanArc:
+		return "写完一个故事弧，等你审读后再写下一弧"
+	case domainmodel.PlanVolume:
+		return "写完一卷，等你审读后再写下一卷"
+	}
+	switch o.approval {
 	case domainmodel.ApprovalMilestone:
 		return "蓝图和每个新故事弧先给你过目，章节自动写"
 	case domainmodel.ApprovalManual:

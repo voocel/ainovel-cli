@@ -2,9 +2,9 @@
 
 > 用户拥有故事事实，AI 在用户可随时调整的创作边界内，将其想象力持续、可靠地写成完整小说。
 
-> 版本约定：历史实现统一称为 **v0**，当前重构实现统一称为 **v1**，目标稳定版本为 `v1.0.0`。v0 的说明保留在 [`README_v0.md`](./README_v0.md) 和 `v0.x` tags 中。
+> `main` 现已切换到 **v1**，目标稳定版本为 `v1.0.0`。旧版源码和文档保留在 [`v0` 分支](https://github.com/voocel/ainovel-cli/tree/v0)，已发布版本见 [v0 安装说明](./README_v0.md)。
 
-v1 代码位于仓库根目录，Go module 为 `github.com/voocel/ainovel-cli`。开发期间由 `v1` 分支承载，达到发布验收后合入 `main`；它不读取、不导入也不依赖 v0。
+v1 代码位于仓库根目录，Go module 为 `github.com/voocel/ainovel-cli`。v1 不读取或导入 v0 数据。
 
 核心架构见 [`./docs/v1-architecture-plan.md`](./docs/v1-architecture-plan.md)；产品完成度、交付顺序与真实验收见 [`./docs/product/v1-product-plan.md`](./docs/product/v1-product-plan.md)。
 
@@ -64,6 +64,8 @@ go run ./cmd/ainovel-cli --headless quick write \
   --user user-1 \
   --premise "一个失忆的邮差替亡者送完最后一封信"
 ```
+
+想分段审读，可在首页的「推进」中选「逐弧审读」或「逐卷审读」，也可给上面的命令加 `--pause-after arc` 或 `--pause-after volume`。第一章自动开始，跨入下一弧或下一卷前停下。审读后在工作台按回车，或重新执行同一条命令继续。续跑时省略该选项会沿用本轮设置，`--pause-after off` 可关闭。最后一章写完后照常完成审阅，无需额外放行。
 
 成功输出只展示作品 revision 和章节进度，不暴露 Proposal/ChangeSet 内部术语。若模型、工具、约束检查或版本发生真实错误，命令会明确失败，已落盘 Operation 与 Workspace 可供检查和恢复。
 

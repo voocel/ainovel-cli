@@ -50,7 +50,7 @@ type homeState struct {
 	// fixed 为 true 时篇幅固定为 chapters 章（0 表示还没填），否则交给 AI（D63）。
 	fixed    bool
 	chapters int
-	approval domainmodel.ApprovalPolicy
+	advanceOption
 	// settings 是更多设定的输入，全部可空；它们是用户的原话，原样进 Intent（D70）。
 	settings    []textinput.Model
 	settingStep int
@@ -114,7 +114,18 @@ type importDoneMsg struct {
 	err       error
 }
 
-var approvalOrder = []domainmodel.ApprovalPolicy{domainmodel.ApprovalAuto, domainmodel.ApprovalMilestone, domainmodel.ApprovalManual}
+type advanceOption struct {
+	approval   domainmodel.ApprovalPolicy
+	pauseAfter domainmodel.PlanNodeKind
+}
+
+var advanceOptions = []advanceOption{
+	{approval: domainmodel.ApprovalAuto},
+	{approval: domainmodel.ApprovalMilestone},
+	{approval: domainmodel.ApprovalManual},
+	{approval: domainmodel.ApprovalAuto, pauseAfter: domainmodel.PlanArc},
+	{approval: domainmodel.ApprovalAuto, pauseAfter: domainmodel.PlanVolume},
+}
 
 // settingFields 是更多设定（workbench §4）：更完整的初始化输入，全部可空。
 var settingFields = []struct{ label, placeholder string }{
@@ -132,7 +143,7 @@ func newHomeState(width int) homeState {
 		settings[i] = newInput(field.placeholder)
 	}
 	return homeState{
-		premise: newPremiseInput(premiseWidth(width)), approval: domainmodel.ApprovalAuto, settings: settings,
+		premise: newPremiseInput(premiseWidth(width)), advanceOption: advanceOptions[0], settings: settings,
 		search: newInput("标题或 ID"),
 	}
 }
@@ -516,7 +527,10 @@ func (m model) createProject() (tea.Model, tea.Cmd) {
 		chapters = home.chapters
 	}
 	projectID := projectdoc.NewID("book", time.Now())
-	params := chief.WriteParams{Packs: home.packs, Premise: premise, Chapters: chapters, Approval: home.approval, Intent: home.intent(premise)}
+	params := chief.WriteParams{
+		Packs: home.packs, Premise: premise, Chapters: chapters, Intent: home.intent(premise),
+		Approval: home.approval, PauseAfter: home.pauseAfter,
+	}
 	watch := m.openBench(projectID)
 	return m, tea.Batch(m.write(params), watch)
 }

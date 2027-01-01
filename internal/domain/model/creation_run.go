@@ -44,13 +44,19 @@ func (g CreationRunGoal) Equal(other CreationRunGoal) bool {
 	return g.Kind == other.Kind && bytes.Equal(g.Payload, other.Payload)
 }
 
-// NovelGoal 是小说目标的载荷：全书章数。TargetChapters 为 0 表示篇幅交给 AI（故事到了
+// NovelGoal 是小说目标的载荷。TargetChapters 为 0 表示篇幅交给 AI（故事到了
 // 终点时规划收官，D98），正数表示用户固定。前提只在作品的创作意图里，会随修改变，不抄进目标。
 type NovelGoal struct {
-	TargetChapters int `json:"target_chapters,omitempty"`
+	TargetChapters int          `json:"target_chapters,omitempty"`
+	PauseAfter     PlanNodeKind `json:"pause_after,omitempty"`
+	// ResumeAt 是上次等用户确认的下一章章纲，重进同一章时不再重复暂停。
+	ResumeAt string `json:"resume_at,omitempty"`
 }
 
 func (g NovelGoal) Validate() error {
+	if g.PauseAfter != "" && g.PauseAfter != PlanArc && g.PauseAfter != PlanVolume {
+		return fmt.Errorf("pause_after must be arc or volume: %w", ErrInvalid)
+	}
 	if g.TargetChapters < 0 {
 		return fmt.Errorf("creation run target chapters cannot be negative: %w", ErrInvalid)
 	}

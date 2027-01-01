@@ -42,8 +42,9 @@ func (c chapterSlot) basis(project projectdoc.Snapshot) model.EvidenceBasis {
 // upcoming 是还要规划或写的下一件事：write 非空是写这一章；否则是规划蓝图，covered 是已覆盖
 // 的章数，0 即首次规划。
 type upcoming struct {
-	write   *chapterSlot
-	covered int
+	write         *chapterSlot
+	previousArcID string
+	covered       int
 }
 
 // Next 的顺序即小说的推进规则：主编的修改等用户确认时先停下（D77）→ 蓝图超出固定篇幅
@@ -128,6 +129,9 @@ func (Policy) next(project projectdoc.Snapshot, run model.CreationRun, evidence 
 			}
 			return creation.Step{Done: fmt.Sprintf("全书 %d 章完成并通过审阅", length.Final)}, nil, nil
 		case next.write != nil:
+			if wait, ok := next.boundaryPause(project, goal); ok {
+				return wait, nil, nil
+			}
 			work = writeWork(project, run, *next.write, ThreadEvidence(project, ledger.current))
 		case next.covered == 0:
 			// 首次规划就要为用户已经提的要求安排落点：开书时给的大纲、蓝图等确认时提的要求。
@@ -172,13 +176,42 @@ func nextUpcoming(project projectdoc.Snapshot, length Length) (upcoming, bool) {
 	written := manuscriptsByPlanNode(project.Manuscript)
 	for index, plan := range plans[:covered] {
 		if _, ok := written[plan.ID]; !ok {
-			return upcoming{write: &chapterSlot{number: index + 1, plan: plan}}, true
+			next := upcoming{write: &chapterSlot{number: index + 1, plan: plan}}
+			if index > 0 {
+				next.previousArcID = plans[index-1].ParentID
+			}
+			return next, true
 		}
 	}
 	if length.Final == 0 || covered < length.Final {
 		return upcoming{covered: covered}, true
 	}
 	return upcoming{}, false
+}
+
+// 只在新章派发前比较相邻章纲。扩窗可能仍在同一弧内，完本没有下一章。
+func (next upcoming) boundaryPause(project projectdoc.Snapshot, goal model.NovelGoal) (creation.Step, bool) {
+	chapter := next.write
+	if goal.PauseAfter == "" || chapter.number == 1 || goal.ResumeAt == chapter.plan.ID ||
+		next.previousArcID == chapter.plan.ParentID {
+		return creation.Step{}, false
+	}
+	plans := model.IndexPlan(project.Plan)
+	section := plans[next.previousArcID]
+	label := "故事弧"
+	if goal.PauseAfter == model.PlanVolume {
+		if section.ParentID == plans[chapter.plan.ParentID].ParentID {
+			return creation.Step{}, false
+		}
+		section = plans[section.ParentID]
+		label = "卷"
+	}
+	goal.ResumeAt = chapter.plan.ID
+	resume := goal.Goal()
+	return creation.Step{
+		Wait:       fmt.Sprintf("%s《%s》已写完。审读后继续创作，将从%s开始", label, section.Title, chapter.label()),
+		ResumeGoal: &resume,
+	}, true
 }
 
 // storyOf 是作品的故事索引：交给模型或用户的文字用章号、名称指称，不露文档 ID（D66）。

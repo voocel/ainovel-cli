@@ -41,6 +41,6 @@ type Store interface {
 	RecoverExpiredOperations(context.Context, time.Time) ([]string, error)
 	// SettleCreationRun atomically checks the observed goal, strategy and authority
 	// revision before recording a goal decision. Conflicts require re-evaluation.
-	SettleCreationRun(context.Context, model.CreationRun, model.Revision, model.CreationRunState, string, time.Time) (model.CreationRun, error)
+	SettleCreationRun(context.Context, model.CreationRun, model.Revision, model.CreationRunState, string, *model.CreationRunGoal, time.Time) (model.CreationRun, error)
 	UpdateCreationRunStrategy(context.Context, string, model.CreationRunStrategy, time.Time) (model.CreationRun, error)
 }

@@ -34,6 +34,7 @@ type QuickWriteCommand struct {
 	Extend bool
 	// Approval 请求更新 Project 的有效审批策略；Run 创建时只保留不可变预设摘要。
 	Approval        model.ApprovalPolicy
+	PauseAfter      model.PlanNodeKind // 空值沿用本轮设定，off 取消分段暂停。
 	Packs           []resource.PackRef
 	CreatorProfiles []resource.CreatorProfileRef
 	WorkerID        string
@@ -91,6 +92,11 @@ func (s *Application) quickRun(ctx context.Context, command QuickWriteCommand) (
 	}
 	if command.LeaseDuration <= 0 {
 		command.LeaseDuration = task.DefaultLease
+	}
+	switch command.PauseAfter {
+	case "", "off", model.PlanArc, model.PlanVolume:
+	default:
+		return command, model.CreationRun{}, fmt.Errorf("pause-after must be arc, volume or off: %w", model.ErrInvalid)
 	}
 	switch command.Approval {
 	case "", model.ApprovalAuto, model.ApprovalMilestone, model.ApprovalManual:
@@ -314,7 +320,10 @@ func (s *Application) ensureCreationRun(
 	command QuickWriteCommand,
 	approval model.ApprovalPolicy,
 ) (model.CreationRun, error) {
-	goal := model.NovelGoal{TargetChapters: command.Chapters}
+	goal := model.NovelGoal{TargetChapters: command.Chapters, PauseAfter: command.PauseAfter}
+	if goal.PauseAfter == "off" {
+		goal.PauseAfter = ""
+	}
 	active, ok, err := s.runs.ActiveCreationRun(ctx, command.ProjectID)
 	if err != nil {
 		return model.CreationRun{}, err
@@ -323,6 +332,12 @@ func (s *Application) ensureCreationRun(
 		current, err := model.DecodeNovelGoal(active.Goal)
 		if err != nil {
 			return model.CreationRun{}, err
+		}
+		if command.PauseAfter == "" {
+			goal.PauseAfter = current.PauseAfter
+		}
+		if goal.PauseAfter == current.PauseAfter {
+			goal.ResumeAt = current.ResumeAt
 		}
 		if current != goal {
 			if active, err = s.store.UpdateCreationRunGoal(ctx, active.ID, goal.Goal(), command.CreatedAt); err != nil {

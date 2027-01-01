@@ -132,6 +132,41 @@ func testRun(target, budget int) model.CreationRun {
 	}
 }
 
+func TestVolumePauseSkipsArcsWithinTheSameVolume(t *testing.T) {
+	project := novelFixture(t, 2, 1)
+	project.Plan[3].ParentID = "arc-2"
+	project.Plan = append(project.Plan,
+		model.PlanNode{ID: "volume-2", Kind: model.PlanVolume, Title: "卷二"},
+		model.PlanNode{ID: "arc-2", Kind: model.PlanArc, ParentID: "volume-1", Title: "弧二"},
+	)
+	run := testRun(2, 0)
+	run.Goal = model.NovelGoal{TargetChapters: 2, PauseAfter: model.PlanVolume}.Goal()
+	var evidence Evidence
+	next := func() creation.Step {
+		step, err := (Policy{}).Next(project, run, evidence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return step
+	}
+	if step := next(); step.Work == nil || step.Work.Kind != model.OperationReviewRange {
+		t.Fatalf("expected the arc review first: %+v", step.Work)
+	}
+	evidence.Verdicts = []StoredVerdict{storedTestVerdict("review-a", 1, []string{"chapter-i"}, nil)}
+	if step := next(); step.Work == nil || step.Work.Kind != model.OperationWriteChapter {
+		t.Fatalf("same volume: %+v", step.Work)
+	}
+	project.Plan[len(project.Plan)-1].ParentID = "volume-2"
+	step := next()
+	if !strings.Contains(step.Wait, "卷一") || step.ResumeGoal == nil {
+		t.Fatalf("new volume: %+v", step)
+	}
+	run.Goal = *step.ResumeGoal
+	if step := next(); step.Work == nil || step.Work.Kind != model.OperationWriteChapter {
+		t.Fatalf("resumed: %+v", step)
+	}
+}
+
 func fixtureReview(chapters []string) model.ReviewRangeInput {
 	return model.ReviewRangeInput{ChapterIDs: chapters, Requirements: []model.Requirement{premiseCheck("故事")}}
 }

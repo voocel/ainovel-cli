@@ -120,8 +120,7 @@ func TestHomeChoicesLiveInTheComposer(t *testing.T) {
 	if !m.home.picker {
 		t.Fatal("down must open the picker")
 	}
-	requireContains(t, ansi.Strip(m.screen()), "○ 自动推进", "● 里程碑确认", "○ 逐章确认", "蓝图和每一章都等你确认后才入稿")
-	m, _ = press(t, m, tea.KeyDown)
+	requireContains(t, ansi.Strip(m.screen()), "○ 自动推进", "● 里程碑确认", "○ 逐章确认", "○ 逐弧审读", "○ 逐卷审读", "蓝图和每一章都等你确认后才入稿")
 	m, _ = press(t, m, tea.KeyDown)
 	m, _ = press(t, m, tea.KeyEnter)
 	if m.home.approval != domainmodel.ApprovalManual || m.home.picker || m.page != pageHome {

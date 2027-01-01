@@ -299,13 +299,13 @@ type decisionStore struct {
 	before func()
 }
 
-func (s *decisionStore) SettleCreationRun(ctx context.Context, observed model.CreationRun, revision model.Revision, to model.CreationRunState, reason string, at time.Time) (model.CreationRun, error) {
+func (s *decisionStore) SettleCreationRun(ctx context.Context, observed model.CreationRun, revision model.Revision, to model.CreationRunState, reason string, resume *model.CreationRunGoal, at time.Time) (model.CreationRun, error) {
 	if s.before != nil {
 		before := s.before
 		s.before = nil
 		before()
 	}
-	return s.Store.SettleCreationRun(ctx, observed, revision, to, reason, at)
+	return s.Store.SettleCreationRun(ctx, observed, revision, to, reason, resume, at)
 }
 
 func TestDriverReevaluatesWhenObservationChangesAtCommit(t *testing.T) {

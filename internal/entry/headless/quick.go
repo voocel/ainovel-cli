@@ -23,6 +23,7 @@ func runQuick(ctx context.Context, api *bootstrap.App, args []string, stdout, st
 	premise := flags.String("premise", "", "一句话创作要求")
 	chapters := flags.Int("chapters", novel.KeepChapters, "全书章数：正数固定，0 交给 AI；不传则沿用上次设定（新作品交给 AI）")
 	extend := flags.Bool("extend", false, "续写：篇幅交给 AI 并撤回收官，由 AI 决定再写多少；不能同时固定 --chapters")
+	pauseAfter := flags.String("pause-after", "", "每个故事弧 arc 或卷 volume 写完后暂停，off 关闭；不传沿用本轮设定")
 	approval := flags.String("approval", "", "审批预设 auto/milestone/manual；留空沿用进行中的创作")
 	workerID := flags.String("worker", "quick-worker", "Worker instance ID")
 	lease := flags.Duration("lease", task.DefaultLease, "每个 Operation 的 Worker lease")
@@ -47,7 +48,8 @@ func runQuick(ctx context.Context, api *bootstrap.App, args []string, stdout, st
 	result, err := api.Novels.QuickWrite(ctx, novel.QuickWriteCommand{
 		ProjectID: *projectID, UserID: *userID, Premise: *premise,
 		Chapters: *chapters, Extend: *extend, Approval: model.ApprovalPolicy(*approval),
-		WorkerID: *workerID, LeaseDuration: *lease,
+		PauseAfter: model.PlanNodeKind(*pauseAfter),
+		WorkerID:   *workerID, LeaseDuration: *lease,
 		Packs: packs, CreatorProfiles: profiles,
 		CreatedAt: time.Now().UTC(),
 	})
