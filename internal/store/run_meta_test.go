@@ -174,25 +174,38 @@ func TestAdvanceControlRoundTrip(t *testing.T) {
 }
 
 func TestInitRunMeta_PreservesAdvanceIntent(t *testing.T) {
-	dir := t.TempDir()
-	store := NewStore(dir)
+	for _, mode := range []domain.ChapterAdvanceMode{domain.ChapterAdvanceReview, domain.ChapterAdvanceArc, domain.ChapterAdvanceVolume} {
+		dir := t.TempDir()
+		store := NewStore(dir)
 
-	if err := store.RunMeta.Init("fantasy", "openrouter", "m"); err != nil {
-		t.Fatal(err)
-	}
-	_ = store.RunMeta.SetAdvanceMode(domain.ChapterAdvanceReview)
-	_ = store.RunMeta.GrantAdvancePermit(7)
-	hold := domain.AdvanceHold{After: domain.AdvanceHoldAtBoundary, Reason: "验收"}
-	_ = store.RunMeta.SetAdvanceHold(hold)
-	// 进程重启路径：Host.New 每次都会调 Init，用户运行意图必须存活。
-	_ = store.RunMeta.Init("fantasy", "openrouter", "m")
+		if err := store.RunMeta.Init("fantasy", "openrouter", "m"); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RunMeta.SetAdvanceMode(mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RunMeta.GrantAdvancePermit(7); err != nil {
+			t.Fatal(err)
+		}
+		hold := domain.AdvanceHold{After: domain.AdvanceHoldAtBoundary, Reason: "验收"}
+		if err := store.RunMeta.SetAdvanceHold(hold); err != nil {
+			t.Fatal(err)
+		}
+		// 进程重启路径：Host.New 每次都会调 Init，用户运行意图必须存活。
+		if err := store.RunMeta.Init("fantasy", "openrouter", "m"); err != nil {
+			t.Fatal(err)
+		}
 
-	meta, _ := store.RunMeta.Load()
-	if meta.AdvanceMode != domain.ChapterAdvanceReview || meta.AdvancePermitChapter != 7 {
-		t.Fatalf("advance mode/permit should survive Init, got %+v", meta)
-	}
-	if meta.AdvanceHold == nil || *meta.AdvanceHold != hold {
-		t.Fatalf("advance hold should survive Init, got %+v", meta.AdvanceHold)
+		meta, err := store.RunMeta.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if meta.AdvanceMode != mode || meta.AdvancePermitChapter != 7 {
+			t.Fatalf("advance mode/permit should survive Init, got %+v", meta)
+		}
+		if meta.AdvanceHold == nil || *meta.AdvanceHold != hold {
+			t.Fatalf("advance hold should survive Init, got %+v", meta.AdvanceHold)
+		}
 	}
 }
 

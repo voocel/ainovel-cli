@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/voocel/ainovel-cli/internal/domain"
 	"github.com/voocel/ainovel-cli/internal/host"
 )
 
@@ -26,8 +27,8 @@ func renderStateContent(snap host.UISnapshot, contentW int) string {
 	overview.WriteString(renderField("运行态", snapshotRuntimeStateLabel(snap.RuntimeState)))
 	overview.WriteString(renderField("阶段", snapshotPhaseLabel(snap.Phase)))
 	overview.WriteString(renderField("流程", snapshotFlowLabel(snap.Flow)))
-	if snap.AdvanceMode == "review" {
-		advance := "逐章验收"
+	if mode := domain.ChapterAdvanceMode(snap.AdvanceMode); mode.IsReview() {
+		advance := mode.Label()
 		if snap.AdvancePermitChapter > 0 {
 			advance = fmt.Sprintf("已放行第 %d 章", snap.AdvancePermitChapter)
 		}
@@ -232,8 +233,8 @@ func snapshotHeadline(snap host.UISnapshot) string {
 		}
 		return "等待返工处理"
 	}
-	if snap.AdvanceMode == "review" && !snap.IsRunning && snap.Phase == "writing" {
-		return "逐章验收：等待放行下一章"
+	if mode := domain.ChapterAdvanceMode(snap.AdvanceMode); mode.IsReview() && !snap.IsRunning && snap.Phase == "writing" {
+		return mode.Label() + "：等待放行下一章"
 	}
 	return ""
 }

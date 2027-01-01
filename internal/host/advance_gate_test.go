@@ -1,6 +1,7 @@
 package host
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -286,5 +287,103 @@ func TestChapterAdvanceGateTargetHoldTemporarilyAuthorizesReviewMode(t *testing.
 	meta, _ := st.RunMeta.Load()
 	if recorder.paused != 1 || meta.AdvanceMode != domain.ChapterAdvanceReview || meta.AdvanceHold != nil {
 		t.Fatalf("暂停后应恢复原有 review 政策: paused=%d meta=%+v", recorder.paused, meta)
+	}
+}
+
+func TestChapterAdvanceGateSectionReview(t *testing.T) {
+	for _, mode := range []domain.ChapterAdvanceMode{domain.ChapterAdvanceArc, domain.ChapterAdvanceVolume} {
+		t.Run(string(mode), func(t *testing.T) {
+			st, gate, recorder := newAdvanceGateTest(t, mode)
+			if err := st.Progress.SetLayered(true); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Outline.SaveLayeredOutline([]domain.VolumeOutline{
+				{Arcs: []domain.ArcOutline{
+					{Chapters: []domain.OutlineEntry{{}, {}}},
+					{Chapters: []domain.OutlineEntry{{}, {}}},
+				}},
+				{Arcs: []domain.ArcOutline{{Chapters: []domain.OutlineEntry{{}}}}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for chapter := 1; chapter <= 5; chapter++ {
+				writer := &flow.Instruction{Agent: "writer", Chapter: chapter}
+				stop := chapter == 5 || (chapter == 3 && mode == domain.ChapterAdvanceArc)
+				before := recorder.paused
+				allowed, err := gate.Allow(writer)
+				if err != nil || allowed == stop {
+					t.Fatalf("chapter %d: allowed=%v err=%v", chapter, allowed, err)
+				}
+				if stop {
+					if recorder.paused != before+1 {
+						t.Fatalf("expected one pause before chapter %d: %v", chapter, recorder.reasons)
+					}
+					reason := recorder.reasons[before]
+					if !strings.Contains(reason, "第 1 卷") || !strings.Contains(reason, fmt.Sprintf("/next 放行第 %d 章", chapter)) || strings.Contains(reason, "弧") != (mode == domain.ChapterAdvanceArc) {
+						t.Fatalf("unexpected pause: %s", reason)
+					}
+					for _, agent := range []string{"editor", "architect"} {
+						if ok, err := gate.Allow(&flow.Instruction{Agent: agent}); err != nil || !ok {
+							t.Fatalf("%s blocked: %v", agent, err)
+						}
+					}
+					if err := st.RunMeta.GrantAdvancePermit(chapter); err != nil {
+						t.Fatal(err)
+					}
+					if ok, err := gate.Allow(writer); err != nil || !ok || recorder.paused != before+1 {
+						t.Fatalf("chapter %d blocked after permit: %v", chapter, err)
+					}
+				}
+				if err := st.Progress.MarkChapterComplete(chapter, 1000, "", ""); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.Checkpoints.Append(domain.ChapterScope(chapter), "commit", "", ""); err != nil {
+					t.Fatal(err)
+				}
+				if gate.HandleBoundary() {
+					t.Fatalf("unexpected stop after commit: %v", recorder.reasons)
+				}
+				meta, err := st.RunMeta.Load()
+				if err != nil || meta.AdvancePermitChapter != 0 {
+					t.Fatalf("permit after commit: %+v err=%v", meta, err)
+				}
+			}
+		})
+	}
+}
+
+func TestSectionReviewRequiresLayeredOutline(t *testing.T) {
+	st, gate, _ := newAdvanceGateTest(t, domain.ChapterAdvanceArc)
+	h := &Host{store: st}
+	if err := h.SetAdvanceMode(domain.ChapterAdvanceVolume); err == nil {
+		t.Fatal("flat outline accepted at mode selection")
+	}
+	writer := &flow.Instruction{Agent: "writer"}
+	if ok, err := gate.Allow(writer); ok || err == nil {
+		t.Fatal("flat outline accepted at dispatch")
+	}
+	if err := st.Progress.SetLayered(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Progress.MarkChapterComplete(1, 1000, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := gate.Allow(writer); ok || err == nil {
+		t.Fatal("missing completed chapter accepted")
+	}
+	if err := st.Outline.SaveLayeredOutline([]domain.VolumeOutline{{Arcs: []domain.ArcOutline{
+		{Chapters: []domain.OutlineEntry{{}}},
+		{EstimatedChapters: 2},
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := gate.Allow(writer); ok || err != nil {
+		t.Fatalf("expected pause before unexpanded arc: allowed=%v err=%v", ok, err)
+	}
+	if err := st.Signals.SavePendingCommit(domain.PendingCommit{Chapter: 2, Stage: domain.CommitStageStarted}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := gate.Allow(writer); !ok || err != nil {
+		t.Fatalf("commit recovery blocked: %v", err)
 	}
 }

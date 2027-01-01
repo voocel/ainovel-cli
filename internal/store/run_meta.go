@@ -162,7 +162,7 @@ func (s *RunMetaStore) SetAdvanceMode(mode domain.ChapterAdvanceMode) error {
 	})
 }
 
-// GrantAdvancePermit 为 review 模式持久化一个精确章节许可。
+// GrantAdvancePermit 为验收模式持久化一个精确章节许可。
 func (s *RunMetaStore) GrantAdvancePermit(chapter int) error {
 	if chapter <= 0 {
 		return fmt.Errorf("章节许可必须大于 0: %d", chapter)
@@ -175,8 +175,8 @@ func (s *RunMetaStore) GrantAdvancePermit(chapter int) error {
 		if meta == nil {
 			return fmt.Errorf("run meta 未初始化")
 		}
-		if meta.AdvanceMode != domain.ChapterAdvanceReview {
-			return fmt.Errorf("仅逐章验收模式可授权下一章（当前 %s）", meta.AdvanceMode)
+		if !meta.AdvanceMode.IsReview() {
+			return fmt.Errorf("仅验收模式可授权下一章（当前 %s）", meta.AdvanceMode)
 		}
 		if meta.AdvancePermitChapter == chapter {
 			return nil

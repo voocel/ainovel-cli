@@ -122,17 +122,14 @@ func commandRegistryInstance() commandRegistry {
 		{
 			Name:        "review",
 			Group:       "writing",
-			Usage:       "/review on|off",
-			Description: "切换逐章验收模式",
+			Usage:       "/review on|arc|volume|off",
+			Description: "切换逐章、逐弧、逐卷验收或自动推进",
 			Run: func(m Model, args []string) (tea.Model, tea.Cmd) {
-				if len(args) != 1 || (args[0] != "on" && args[0] != "off") {
-					m.applyEvent(host.Event{Time: time.Now(), Category: "ERROR", Summary: "用法：/review on|off", Level: "error"})
+				mode, ok := parseReviewMode(args)
+				if !ok {
+					m.applyEvent(host.Event{Time: time.Now(), Category: "ERROR", Summary: "用法：/review on|arc|volume|off", Level: "error"})
 					m.refreshEventViewport()
 					return m, nil
-				}
-				mode := domain.ChapterAdvanceReview
-				if args[0] == "off" {
-					mode = domain.ChapterAdvanceAuto
 				}
 				if err := m.runtime.SetAdvanceMode(mode); err != nil {
 					m.applyEvent(host.Event{Time: time.Now(), Category: "ERROR", Summary: "切换推进模式失败：" + err.Error(), Level: "error"})
@@ -379,4 +376,20 @@ func (m Model) handleSlashCommand(cmd slashCommand) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	return spec.Run(m, cmd.args)
+}
+
+func parseReviewMode(args []string) (domain.ChapterAdvanceMode, bool) {
+	if len(args) == 1 {
+		switch args[0] {
+		case "on":
+			return domain.ChapterAdvanceReview, true
+		case "arc":
+			return domain.ChapterAdvanceArc, true
+		case "volume":
+			return domain.ChapterAdvanceVolume, true
+		case "off":
+			return domain.ChapterAdvanceAuto, true
+		}
+	}
+	return "", false
 }

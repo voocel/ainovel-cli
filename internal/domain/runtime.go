@@ -196,22 +196,47 @@ type RunMeta struct {
 	StartPrompt          string             `json:"start_prompt,omitempty"`           // 用户原始创作需求（输入事实，先于启动裁定落盘；裁定失败后据此补裁）
 	PlanStart            *PlanStartRecord   `json:"plan_start,omitempty"`             // 启动裁定事实，规划期崩溃恢复的唯一依据
 	PendingSteer         string             `json:"pending_steer,omitempty"`          // 未完成的 Steer 指令，中断恢复时重新注入
-	AdvanceMode          ChapterAdvanceMode `json:"advance_mode"`                     // 章节推进模式：auto / review
-	AdvancePermitChapter int                `json:"advance_permit_chapter,omitempty"` // review 模式下一次性许可的正向章节
+	AdvanceMode          ChapterAdvanceMode `json:"advance_mode"`                     // 章节推进模式：auto / review / arc / volume
+	AdvancePermitChapter int                `json:"advance_permit_chapter,omitempty"` // 验收模式下一次性许可的正向章节
 	AdvanceHold          *AdvanceHold       `json:"advance_hold,omitempty"`           // 当前干预签署的一次性暂停意图
 }
 
-// ChapterAdvanceMode 决定新章节是否需要逐章许可。
+// ChapterAdvanceMode 决定新章节何时需要许可。
 type ChapterAdvanceMode string
 
 const (
 	ChapterAdvanceAuto   ChapterAdvanceMode = "auto"
 	ChapterAdvanceReview ChapterAdvanceMode = "review"
+	ChapterAdvanceArc    ChapterAdvanceMode = "arc"
+	ChapterAdvanceVolume ChapterAdvanceMode = "volume"
 )
+
+func (m ChapterAdvanceMode) IsBoundaryReview() bool {
+	return m == ChapterAdvanceArc || m == ChapterAdvanceVolume
+}
+
+func (m ChapterAdvanceMode) IsReview() bool {
+	return m == ChapterAdvanceReview || m.IsBoundaryReview()
+}
+
+func (m ChapterAdvanceMode) Label() string {
+	switch m {
+	case ChapterAdvanceAuto:
+		return "自动推进"
+	case ChapterAdvanceReview:
+		return "逐章验收"
+	case ChapterAdvanceArc:
+		return "逐弧验收"
+	case ChapterAdvanceVolume:
+		return "逐卷验收"
+	default:
+		return string(m)
+	}
+}
 
 // Valid 报告章节推进模式是否受当前版本支持。
 func (m ChapterAdvanceMode) Valid() bool {
-	return m == ChapterAdvanceAuto || m == ChapterAdvanceReview
+	return m == ChapterAdvanceAuto || m.IsReview()
 }
 
 // UnsupportedAdvanceModeError 表示书的控制模式不受当前二进制支持。
