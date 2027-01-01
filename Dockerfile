@@ -1,19 +1,22 @@
-FROM --platform=$BUILDPLATFORM golang:1.25 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
 
 WORKDIR /src
 
 ENV CGO_ENABLED=0 GOWORK=off
-
-ARG TARGETOS
-ARG TARGETARCH
 
 COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
 
-RUN GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -trimpath -ldflags="-s -w" \
+ARG TARGETOS
+ARG TARGETARCH
+ARG VERSION
+
+# 标签构建与 GoReleaser 一样去掉前缀 v，未指定版本时保留程序的开发版本。
+RUN version="${VERSION#v}" && \
+    GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -ldflags="-s -w ${version:+-X main.version=$version}" \
     -o /out/ainovel-cli \
     ./cmd/ainovel-cli
 
